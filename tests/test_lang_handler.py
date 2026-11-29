@@ -77,9 +77,15 @@ async def test_help_zh_returns_translated_text(session_factory, monkeypatch):
     msg = _msg("/help")
     await bot_mod.handle_help(msg, session_factory=session_factory)
     answer_text = msg.answer.call_args.args[0]
-    # zh help should contain Chinese characters
     assert "命令" in answer_text
-    assert "/help" in answer_text
+    assert "/pantry" in answer_text
+    assert "/cook" in answer_text
+    markup = msg.answer.call_args.kwargs["reply_markup"]
+    assert any(
+        button.callback_data == "help:settings" and "设置" in button.text
+        for row in markup.inline_keyboard
+        for button in row
+    )
     from app.i18n import t
 
     assert "/lang" in t("help.topic.settings", "zh")
@@ -98,6 +104,6 @@ async def test_start_zh_returns_translated_text(session_factory, monkeypatch):
         msg, session_factory=session_factory, on_user_created=lambda u: None
     )
     answer_text = msg.answer.call_args_list[0].args[0]
-    # zh start should contain Chinese characters and the timezone placeholder filled
-    assert "已就绪" in answer_text
+    assert "时区是 America/Detroit" in answer_text
+    assert "每天 8:00 提醒" in answer_text
     assert "/help" in answer_text
