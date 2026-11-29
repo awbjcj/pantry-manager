@@ -1,10 +1,9 @@
 # Shared messaging connections
 
-The deployment owner configures Telegram, Slack, and WhatsApp connections at
-`/admin/connections`. Household members use the installed connections; they do
-not provide bot credentials. Installing a provider does not grant access to food
-data. Existing invitations, household roles, bans, quotas, and language settings
-still apply.
+If you run Pantry Manager, open `/admin/connections` to add Telegram, Slack,
+or WhatsApp. You enter the bot keys once for everyone who uses that connection.
+Each person still joins through an invitation or links an existing account.
+Their household role, access, limits, and language follow their account.
 
 ## Deploy and open setup
 
@@ -17,8 +16,8 @@ CONNECTION_SECRET_KEY=<Fernet-key>
 DATABASE_PATH=/data/food.db
 ```
 
-Generate the two secrets separately and store them in your deployment's secret
-settings:
+Run these commands to make two separate secrets. Save each one in your
+deployment's secret settings.
 
 ```sh
 uv run python -c "import secrets; print(secrets.token_urlsafe(32))"
@@ -27,9 +26,10 @@ uv run python -c "from cryptography.fernet import Fernet; print(Fernet.generate_
 
 Keep the encryption key with your protected database backups. Replacing it
 without re-encrypting connection credentials makes those credentials unreadable.
-Rotating the owner token invalidates existing console sessions. Provider
-credentials can be rotated from each connection card; rotation disables the
-connection until it is validated and its bootstrap account sends another message.
+If you change the owner token, sign in again. Use **Change credentials** on a
+connection card to replace an app's keys. Saving turns the connection off. To
+turn it back on, check the new keys and send another private message from the
+account you used for setup.
 
 Start with `uv run python bin/run.py`. The console can start without an LLM key
 and without Telegram. Add an LLM provider in deployment settings and restart
@@ -37,19 +37,20 @@ before using food workflows. `ALLOWED_TELEGRAM_USER_ID=0` is appropriate when
 Telegram environment credentials are absent. With an environment Telegram bot
 in private mode, set its real owner user ID.
 
-Open `https://your-pantry-manager.example/admin/connections`, sign in with the
-owner token, and create a connection. The console uses a secure HttpOnly cookie,
-CSRF protection, revision checks, write-only encrypted credentials, and bounded
-login/test attempts. The operator console is currently in English; bot workflows
-and onboarding support English, Chinese, French, and Spanish.
+Open `https://your-pantry-manager.example/admin/connections` and sign in as the
+owner. Pick a messaging app, fill in its details, and tap **Add connection**.
+Pantry Manager encrypts the keys and only lets you write them. The page also
+uses a secure HttpOnly cookie, CSRF protection, revision checks, and limits
+sign-in and test attempts. The setup page is in English. The bot works in
+English, Chinese, French, and Spanish.
 
 ## Provider setup
 
 ### Telegram
 
 Create a bot with BotFather and enter its bot token and your numeric Telegram
-user ID. Validate credentials, send the bot a direct message, refresh status,
-and enable it. New managed Telegram connections use long polling. Remove any
+user ID. Tap **Check credentials**. Send the bot a private message from that
+account, then tap **Refresh status** and **Enable**. New managed Telegram connections use long polling. Remove any
 previous webhook before using this polling deployment; do not run another poller
 with the same token.
 
@@ -65,9 +66,9 @@ Use a new connection for a different bot.
 Create a workspace app and enter its client ID, client secret, signing secret,
 and your Slack member ID. Open **Setup instructions** on the connection card;
 it supplies a manifest, webhook URL, and OAuth redirect URL for this deployment.
-Configure the app, install it with **Install in Slack**, and validate credentials.
-Enable messages in the app's App Home so members can send it direct messages.
-Send a DM from the bootstrap member, refresh, and enable the connection.
+Configure the app and tap **Install in Slack**, then **Check credentials**.
+Turn on messages in the app's App Home so people can message it. Send a private
+message from the Slack account you entered. Tap **Refresh status**, then **Enable**.
 
 Use direct messages or `/food pantry`, `/food add ...`, etc. For a shared
 conversation, invite the bot and send `/food bind` as the household owner.
@@ -93,8 +94,9 @@ business verification, permissions, and template approval happen in Meta's tools
 
 Subscribe the app to the business account's `messages` webhooks and configure
 the URL shown by **Setup instructions**. The GET verification challenge and POST
-signature validation are separate checks. Validate credentials, message the
-business number from the bootstrap account, refresh, and enable the connection.
+signature validation are separate checks. Tap **Check credentials** and message
+the business number from the WhatsApp number you entered. Tap **Refresh status**,
+then **Enable**.
 
 Replies within the 24-hour customer service window can use ordinary text and
 interactive lists. The window uses the provider's authenticated message time;
@@ -140,7 +142,7 @@ failures receive bounded retries. A timeout, partial multi-message send, or
 restart during an external operation may leave its outcome unknown. Such work
 is never automatically replayed: doing so could duplicate a paid LLM call or a
 message. Inspect the affected operation and provider before manually repeating
-the user command. Acceptance by a provider is distinct from delivery to a device.
+the user command. If a test shows **accepted**, check the chat to see whether the message arrived.
 
 The application currently processes one inbound command at a time and one send
 at a time. Domain services still own their existing transaction commits;

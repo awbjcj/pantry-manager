@@ -126,7 +126,6 @@ function PlansView({ data, locale, checkout, manage, busy }: { data: AccountData
     {!unlimitedActive && <section className="topups"><h2>{t(locale, 'plan.needMore')}</h2>{topups.map(plan => <OpenRow key={plan.code} icon={plan.receipts ? 'receipt' : 'sparkle'} title={planTitle(locale, plan.code, plan.title)} detail={t(locale, 'plan.stars', { count: formatNumber(locale, plan.stars) })} disabled={busy || !data.billingEnabled} onClick={() => checkout(plan.code)} />)}</section>}
     {unlimitedActive && <p className="notice">{t(locale, 'plan.unlimitedManaged')}</p>}
     {!data.billingEnabled && <p className="notice">{t(locale, 'plan.paymentsUnavailable')}</p>}
-    <p className="payment-note">{t(locale, 'plan.paymentNote')}</p>
   </main>
 }
 

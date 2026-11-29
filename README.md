@@ -7,55 +7,81 @@
 [![Release](https://img.shields.io/github/v/release/awbjcj/pantry-manager?label=release)](https://github.com/awbjcj/pantry-manager/releases)
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
 
-A Telegram bot and Mini App that track your household's grocery pantry, turn
-receipts into structured items, plan meals, and remind everyone before food
-expires. It supports Anthropic, OpenAI, Gemini, and DeepSeek, shared households,
-Telegram Stars subscriptions, and English, Chinese, French, and Spanish.
+Pantry Manager helps you remember what food you have and what to use first.
+Send the Telegram bot a photo of your grocery receipt. It makes a food list,
+reminds you what will expire soon, and helps you plan dinner.
 
-Self-hosted deployments can also connect Slack and WhatsApp through the
-deployment owner's [connection setup console](docs/messaging-connections.md).
-Connections share the same pantry workflows and household permissions. Telegram
-remains the entry point for the Mini App and Stars payments.
+You can share the list with your household. The bot and Mini App work in
+English, Chinese, French, and Spanish. They support Anthropic, OpenAI, Gemini,
+and DeepSeek for AI tasks. Paid plans use Telegram Stars.
+
+If you run Pantry Manager yourself, you can also connect Slack and WhatsApp.
+They use the same food list and household access rules. Use Telegram for the
+Mini App and Stars payments. [Set up messaging connections](docs/messaging-connections.md).
 
 ## Try the hosted bot
 
-Use the live service at [@foodie_manager_bot](https://t.me/foodie_manager_bot).
-It is the easiest way to try receipt scanning, shared household pantries, meal
-planning, expiry reminders, and the Telegram Mini App without running a server.
-Start on the free plan, then invite your household or upgrade with Telegram
-Stars when you need more receipts, AI actions, or member seats.
+1. Open [@foodie_manager_bot](https://t.me/foodie_manager_bot) in Telegram and
+   tap **Start**.
+2. Send a photo of a grocery receipt. Or type "bought milk and two avocados."
+3. Send `/pantry` to check your food list. Tap **Open app** in the bot menu to
+   use buttons and forms.
 
-The hosted Mini App is served from
-[pantry-manager-production.up.railway.app](https://pantry-manager-production.up.railway.app),
-but account access is authenticated by Telegram—open it through the bot's
-**Open app** button. See [the hosted service guide](docs/hosted-service.md) for
-share-ready promotional copy and onboarding instructions.
+You can do this on the free plan. Invite people to share your pantry, or pay
+with Telegram Stars if your household needs more receipt scans, AI uses,
+or room for more members. [Read the hosted bot guide](docs/hosted-service.md).
+
+The Mini App lives at
+[pantry-manager-production.up.railway.app](https://pantry-manager-production.up.railway.app).
+Open it from the bot menu so Telegram can confirm who you are.
 
 ## How it works
 
-1. **Receipt photo → pantry items**: Send a photo to the bot. The configured LLM recognizes the store brand separately from food items, extracts estimated shelf lives, and stores the receipt and items in SQLite.
-2. **Daily digest**: Each morning at your configured hour, you receive a message listing everything expiring within 7 days, with one-tap buttons to mark items as eaten, tossed, snoozed, or moved to the fridge/freezer.
-3. **Interactive pantry browsing**: `/pantry` opens the full active list or a single item card. Choose Receipt, Store, Category, or Expiry to organize it. Select several items to mark them eaten, tossed, or removed together, with a confirmation screen.
+1. **Add food from a photo.** Send a photo of a grocery receipt. Include the
+   store name or logo at the top. The bot reads the store and food names
+   separately, guesses how long each food will keep, and saves the receipt and
+   foods in SQLite.
+2. **Get a daily reminder.** At the time you choose, the bot lists food that
+   has already expired or will expire in the next 7 days. Tap a button to say
+   you ate it, threw it away, put it in the fridge or freezer, or want a later reminder.
+3. **Look through your pantry.** Send `/pantry` or tap **Open pantry** in the
+   Mini App. View the whole list or open one food card. Choose **Receipt**,
+   **Store**, **Category**, or **Expiry** to group the list. `/pantry store`
+   puts groceries from the same store together across receipts. Older receipts
+   without a store name and food you added by hand appear under **Unknown store**.
 
-   Store recognition uses the receipt header or logo; include it in the photo.
-   `/pantry store` groups purchases from the same store across receipts. Older
-   receipts without store metadata and manually added food appear under
-   **Unknown store**. The Mini App's **Open pantry** offers the same controls.
-   Choose **Select items**, tap individual foods or **Select this page**, then
-   choose **Ate**, **Tossed**, or **Remove** and confirm. Selections support up to
-   100 items across pages and expire after 30 minutes. Items already updated by
-   another action are skipped; unselected foods remain active.
-   `/pantry batch` opens the selection screen directly, including for large
-   inventories that exceed Telegram's message length limit.
-4. **Storage-aware shelf life**: Moving an item to the fridge or freezer resets its shelf-life clock from the date it was stored (one-way: default → fridge → frozen), using a curated USDA table with web-search and cache fallback.
-5. **Shelf life learning**: When you apply a `/correct` proposal, that correction can teach future imports of the same item.
-6. **Manual add**: Use `/add` for items you didn't receive a receipt for. The bot proposes parsed items before inserting them.
-7. **Recipes from your pantry**: `/cook` suggests a recipe built from what's about to expire, respecting your food profile (`/prefs`); save favorites and build a shopping list for what's missing.
-8. **Meal planning and feedback**: `/plan 3` through `/plan 7` creates a multi-day dinner plan, `/calendar` exports it, and cooked actions plus `/history` keep pantry quantities and meal history current.
-9. **Natural conversation**: Tell the bot “bought milk and eggs,” “remove milk from my shopping list,” “correct yogurt to expire Friday,” or “how long does salmon keep?” instead of memorizing every command.
-10. **Shared households and groups**: `/invite` members to share pantry, shopping, quota, and plans; in hosted mode, `/bind` lets the same household operate safely from a group chat.
-11. **Mini App and billing**: The Telegram Mini App provides account settings, quota visibility, Family-plan checkout, top-ups, and subscription management using Telegram Stars.
-12. **Flexible provider funding**: Operators can keep providers on metered API keys or route individual providers through an existing Sub2API-backed subscription without restarting the bot.
+   To change several foods at once, tap **Select items**. Pick foods one by
+   one or tap **Select this page**. Then tap **Ate**, **Tossed**, or
+   **Remove** and confirm. You can pick up to 100 foods across pages. Your
+   selection lasts 30 minutes. The bot skips foods already changed elsewhere
+   and leaves the rest of your pantry alone. Send `/pantry batch` to go
+   straight to selection, even for a list too long to send in one message.
+4. **Put food in the fridge or freezer.** The bot starts a new estimate from
+   the day you move the food. You can move it from its original spot to the
+   fridge, then to the freezer. The bot uses saved estimates, a USDA food
+   storage table, and web search to find how long it may keep.
+5. **Fix an estimate.** Use `/correct` and tap **Apply** after you check the
+   change. The bot can use the new estimate the next time you add the same food.
+6. **Add food by hand.** Use `/add` if you have no receipt. Check the list
+   the bot suggests before saving it.
+7. **Find recipes.** Send `/cook` for a recipe that uses what you have. The
+   bot looks at what needs using soon and what you told it in `/prefs`.
+   Save recipes you like and add missing ingredients to the shopping list.
+8. **Plan dinner.** Send `/plan 3` through `/plan 7` to plan several days.
+   Use `/calendar` to save the plan as a calendar file. Tell the bot when you
+   cook a meal so it can update your pantry and `/history`.
+9. **Talk to the bot.** Try "bought milk and eggs," "remove milk from my
+   shopping list," "correct yogurt to expire Friday," or "how long does
+   salmon keep?"
+10. **Share with your household.** Send `/invite` to share your pantry,
+    shopping list, limits, and plans. On the hosted bot, `/bind` connects a
+    Telegram group chat to the same household.
+11. **Use the Mini App.** Change your settings, see what you've used, or buy
+    the Family plan or extra uses with Telegram Stars. You can manage renewal
+    here too.
+12. **Choose how AI requests are paid for.** If you run the bot, you can pay
+    per use with API keys or switch a provider to an existing Sub2API
+    subscription while the bot is running.
 
 ## Prerequisites
 
@@ -81,42 +107,36 @@ docker compose ps
 docker compose logs -f pantry-manager
 ```
 
-Open <http://localhost:8000/healthz> and expect `{"ok": true}`, then send
-`/start` to the bot from the Telegram account in
-`ALLOWED_TELEGRAM_USER_ID`. The named Docker volume preserves the SQLite
-database across restarts.
+Open <http://localhost:8000/healthz>. When you see `{"ok": true}`, open
+Telegram and send `/start` from the account in `ALLOWED_TELEGRAM_USER_ID`.
+Your pantry stays in the Docker volume when you restart.
 
-Local mode is intentionally single-user and billing-free. Compose forces
-`HOSTED_FEATURES_ENABLED=false`, `OPEN_REGISTRATION=false`, and
-`BILLING_ENABLED=false`, so it does not expose household invites, public
-registration, quotas, plans, checkout, or subscription UI. Pantry tracking,
-receipt ingest, reminders, recipes, meal planning, and personal settings remain
-available.
+Compose runs the bot for one person. It sets `HOSTED_FEATURES_ENABLED=false`,
+`OPEN_REGISTRATION=false`, and `BILLING_ENABLED=false`. You get food tracking,
+receipt scans, reminders, recipes, meal plans, and personal settings. Household
+invites, public sign-ups, usage limits, and paid plans are for hosted mode.
 
-For native Windows, macOS, and Linux instructions, direct `docker build` /
-`docker run` commands, Mini App HTTPS setup, and troubleshooting, see
-[`docs/local-setup.md`](docs/local-setup.md).
+For Windows, macOS, or Linux setup without Compose, or for help setting up
+HTTPS for the Mini App, see [local setup](docs/local-setup.md).
 
 ### Behavior notes
 
-- `/correct <id> <free text>` and `/add <free text>` parse with the configured
-  text model and reply with a diff
-  message. Tap **Apply** to commit or **Cancel** to discard. Proposals
-  expire after 10 minutes.
-- `/llm [anthropic|openai|gemini|deepseek]` shows or changes the per-user LLM
-  provider. DeepSeek still can't read receipt photos — photo calls fall back
-  to a capable provider automatically — but does have native web search.
-- Any mutation to a pantry item (mark eaten / tossed / removed / snoozed /
-  corrected / moved to fridge or freezer) invalidates pending corrections for
-  that item in the same transaction.
-- `/stats` reports receipt accuracy, corrections, waste, estimated savings,
-  cooked-meal follow-through, and LLM cost over the last 30 days.
-- `/lang [en|zh|fr|es]` sets your language; every household member can pick
-  their own — the underlying data stays in English and is translated per
-  message. Receipt recognition requests item names in all four languages and
-  caches them for pantry views and digests. Units and item details follow the
-  selected language. Mini App receipt result cards also update when you change
-  your saved language, without rescanning the receipt.
+- Tell the bot what to change with `/correct <id> <free text>` or what to add
+  with `/add <free text>`. Check what it understood. Tap **Apply** to save it
+  or **Cancel** to close it. You have 10 minutes to decide.
+- Use `/llm [anthropic|openai|gemini|deepseek]` to see or change your AI
+  service. DeepSeek can search the web. When you send a photo, the bot switches
+  to a service that can read it.
+- If you update a food while a fix is waiting, the old proposed fix expires.
+  This includes moving the food, changing its reminder, or marking it eaten,
+  thrown out, or removed.
+- Use `/stats` to see the last 30 days of receipt accuracy, fixes, food waste,
+  estimated savings, meals cooked, and AI costs.
+- Use `/lang [en|zh|fr|es]` to choose your language. Each person can pick
+  their own. The bot saves names in English and shows names, units, and details
+  in the chosen language. It asks for all four versions of food names when it
+  reads a receipt and saves them for later. Receipt cards in the Mini App can
+  switch languages without scanning the receipt again.
 
 ## Versions and releases
 
@@ -176,35 +196,35 @@ reverted.
 
 | Command                                      | Description                                                                       |
 | -------------------------------------------- | --------------------------------------------------------------------------------- |
-| Send a photo                                 | Parse a receipt and log all food items                                            |
-| `/add 2 lb chicken, dozen eggs`              | Propose manual items without a receipt                                            |
-| `/list`                                      | Show all active pantry items                                                      |
-| `/list dairy`                                | Filter by category                                                                |
+| Send a photo                                 | Read a grocery receipt and add the food it finds                                            |
+| `/add 2 lb chicken, dozen eggs`              | Show what the bot would add. Check it before saving.                                            |
+| `/list`                                      | See what food you still have                                                      |
+| `/list dairy`                                | Show only dairy                                                                |
 | `/list week`                                 | Show items expiring within 7 days                                                 |
 | `/list expired`                              | Show already-expired items                                                        |
-| `/pantry [receipt\|store\|category\|expires\|batch\|digest\|<id>]` | Interactive pantry with store grouping and batch status controls |
-| `/correct <id> <free text>`                  | Propose a natural-language correction                                             |
-| `/delete <id>`                               | Remove a wrongly imported item (does not teach future imports)                    |
-| `/digest_at 7`                               | Set your daily digest hour (0–23, in your timezone)                               |
+| `/pantry [receipt\|store\|category\|expires\|batch\|digest\|<id>]` | Open the pantry, group food by store, or update several foods at once |
+| `/correct <id> <free text>`                  | Tell the bot what to fix and check the proposed change                                             |
+| `/delete <id>`                               | Remove a mistake or duplicate. Saved estimates stay the same.                    |
+| `/digest_at 7`                               | Get your daily reminder at 7 a.m. (choose any hour from 0 to 23)                               |
 | `/tz America/New_York`                       | Set your timezone                                                                 |
 | `/lang [en\|zh\|fr\|es]`                     | Show or set your language                                                         |
 | `/stats`                                     | Show pantry statistics                                                            |
-| `/llm [anthropic\|openai\|gemini\|deepseek]` | Show or switch the LLM provider                                                   |
-| `/prefs [sentence]`                          | Show learned personal/household food preferences or update household dietary settings |
-| `/cook`                                      | Get a recipe built from your pantry                                               |
+| `/llm [anthropic\|openai\|gemini\|deepseek]` | See or change your AI service                                                   |
+| `/prefs [sentence]`                          | See what you and your household tend to eat, or change the household’s food preferences |
+| `/cook`                                      | Find a recipe that uses food you already have                                               |
 | `/history`                                   | Show meals your household cooked                                                  |
 | `/plan [3-7]`                                | Create a 3–7 day dinner plan (default 5 days)                                     |
 | `/calendar`                                  | Export the active dinner plan as an `.ics` calendar file                          |
-| `/shopping`                                  | View your to-buy list; tap an item once bought                                    |
-| `/favorites`                                 | View saved recipes; tap to re-cook against your current pantry                    |
+| `/shopping`                                  | See what to buy. Tap an item when you buy it.                                    |
+| `/favorites`                                 | See saved recipes. Tap one to check what you need to make it again.                    |
 | `/invite [family]`                           | Invite one person (or `family` for a reusable link) to your household             |
 | `/join <code>`                               | Join a household you were invited to                                              |
-| `/bind`                                      | Bind the current hosted group chat to your household                              |
+| `/bind`                                      | Connect this Telegram group chat to your household on the hosted bot                              |
 | `/household`                                 | List household members                                                            |
 | `/leave`                                     | Leave your household                                                              |
 | `/remove <id>`                               | (owner) Remove a member from your household                                       |
-| `/quota`                                     | Show pooled household receipt and AI-action usage                                 |
-| `/buy`                                       | Buy the Family plan or a quota top-up with Telegram Stars                         |
+| `/quota`                                     | See how many receipt scans and AI actions your household has used                                 |
+| `/buy`                                       | Use Telegram Stars to buy the Family plan or extra uses                         |
 | `/billing`                                   | Show the current subscription status                                              |
 | `/help`                                      | Show all commands                                                                 |
 

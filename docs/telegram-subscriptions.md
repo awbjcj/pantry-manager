@@ -2,27 +2,24 @@
 
 [English](telegram-subscriptions.md) | [简体中文](telegram-subscriptions.zh-CN.md)
 
-Pantry Manager uses Telegram Stars for the Family plan and one-time quota
-top-ups. Billing is pooled by household, so a purchase changes the limits for
-everyone in that household.
+You can pay with Telegram Stars for the Family plan or buy extra uses once.
+Everyone in your household shares what you buy.
 
-Open the live bot: [@foodie_manager_bot](https://t.me/foodie_manager_bot).
-Subscriptions are offered by the hosted service; localhost installations are
-single-user and do not display billing or subscription features.
+Subscriptions are available on the hosted bot. The version you run at home is
+for one person. [Open @foodie_manager_bot](https://t.me/foodie_manager_bot).
 
 ## Subscribe in the chat
 
 1. Open [@foodie_manager_bot](https://t.me/foodie_manager_bot) and send `/start`.
-2. Send `/quota` to see the household's current receipt and AI-action usage.
+2. Send `/quota` to see how many receipt scans and AI actions your household has used.
 3. Send `/buy`.
 4. Tap **Family plan - 500 Stars**.
-5. Review Telegram's invoice and confirm the recurring Stars payment.
-6. Wait for the bot's confirmation, then send `/billing` to verify that the
-   Family plan is active.
+5. Check the amount on Telegram's payment screen and approve the charge that repeats every 30 days.
+6. Wait for the bot to confirm your payment. Then send `/billing` to check your plan.
 
-The Family plan renews every 30 days and includes 100 receipt imports, 300 AI
-actions, and up to 10 household members per period. A household can have only
-one active Family subscription.
+The Family plan renews every 30 days. Each time, your household gets 100 receipt
+scans, 300 AI actions such as finding recipes, and room for up to 10 members.
+Each household can have one active Family plan.
 
 ## Subscribe in the Mini App
 
@@ -30,11 +27,10 @@ If the bot has an **Open app** menu button:
 
 1. Open it from the bot chat.
 2. Select **Plans**.
-3. Choose **Upgrade to Family**.
-4. Confirm the Telegram Stars invoice.
+3. Tap **Get Family plan**.
+4. Check and approve the payment in Telegram.
 
-The account home screen shows the current plan and remaining quota after the
-payment completes.
+After you pay, check **Home** for your plan and how much you've used.
 
 ## Buy a top-up
 
@@ -43,8 +39,8 @@ Run `/buy` or open **Plans**, then choose either:
 - **+50 receipts** for 250 Stars.
 - **+150 AI actions** for 250 Stars.
 
-Top-ups are one-time purchases, not subscriptions. Their unused quota expires
-at the end of the household's current 30-day quota period.
+You pay for extra uses once. Use them before your household's current 30-day
+period ends.
 
 ## Manage or cancel renewal
 
@@ -54,18 +50,16 @@ Only the household owner can cancel renewal in Pantry Manager:
 2. Select **Plans**, then **Manage plan**.
 3. Select **Cancel renewal**.
 
-Cancellation stops the next recurring charge. The household keeps Family
-benefits until the displayed period end. Use `/billing` to check status.
+This stops the next charge. Your household can still use Family until the
+date shown. Send `/billing` to check.
 
 ## If checkout is unavailable
 
-- The deployment owner must set `BILLING_ENABLED=true`; otherwise `/buy` and
-  Mini App checkout deliberately remain disabled.
-- Complete checkout inside an official Telegram client with enough Stars.
-- You must still be an active member of the household when Telegram validates
-  the invoice.
-- If another member already activated the Family plan, use `/billing` instead
-  of purchasing it again.
-- Ask the bot operator for help if Telegram accepts payment but the bot does
-  not confirm it. Provide the time and Telegram transaction details, but never
-  send bot tokens or provider API keys.
+- The deployment owner turns on purchases with `BILLING_ENABLED=true`.
+- Use the official Telegram app. Check that you have enough Stars and are
+  still a member of the household when you pay.
+- If someone in your household already bought the Family plan, send `/billing`
+  to check it.
+- If Telegram took your Stars and the bot hasn't confirmed, ask the bot team
+  for help. Share the payment time and Telegram transaction details. Keep bot
+  tokens and API keys private.

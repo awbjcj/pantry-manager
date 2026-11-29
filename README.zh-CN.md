@@ -7,30 +7,53 @@
 [![Release](https://img.shields.io/github/v/release/awbjcj/pantry-manager?label=release)](https://github.com/awbjcj/pantry-manager/releases)
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
 
-一个 Telegram 机器人和 Mini App，用于跟踪家庭食品库、将购物小票转换为结构化条目、规划膳食，并在食物过期前提醒所有家庭成员。支持 Anthropic、OpenAI、Gemini 和 DeepSeek，共享家庭、Telegram Stars 订阅，以及英语、中文、法语和西班牙语。
+Pantry Manager 帮你记住家里有什么食材，哪些要先吃。把购物小票拍下来发给
+Telegram 机器人，它会列出你买的食材，提醒你哪些快过期，还能帮你安排晚饭。
 
-自行部署时，部署负责人还可通过[连接设置控制台](docs/messaging-connections.zh-CN.md)接入 Slack 和 WhatsApp。各连接共用食品库流程和家庭权限；Mini App 与 Stars 支付仍通过 Telegram 使用。
+你可以和家人共用一份食材清单。机器人和 Mini App 支持英语、中文、法语和西班牙语。
+AI 功能支持 Anthropic、OpenAI、Gemini 和 DeepSeek。付费套餐使用 Telegram Stars。
+
+如果你自己运行 Pantry Manager，还可以接入 Slack 和 WhatsApp。它们共用食材清单和
+家庭权限。要打开 Mini App 或用 Stars 付款，请使用 Telegram。
+[配置消息连接](docs/messaging-connections.zh-CN.md)。
 
 ## 试用托管机器人
 
-在线服务地址：[@foodie_manager_bot](https://t.me/foodie_manager_bot)。无需运行服务器，即可体验小票扫描、家庭共享食品库、膳食计划、临期提醒和 Telegram Mini App。你可以先使用免费套餐；需要更多收据导入次数、AI 操作次数或家庭成员席位时，再邀请家庭成员或使用 Telegram Stars 升级。
+1. 在 Telegram 打开 [@foodie_manager_bot](https://t.me/foodie_manager_bot)，点**开始**。
+2. 发一张购物小票的照片，或者直接说“买了牛奶和两个牛油果”。
+3. 发 `/pantry` 看看食材清单。想用按钮和表单，就在机器人菜单里点**打开应用**。
 
-托管 Mini App 运行在 [pantry-manager-production.up.railway.app](https://pantry-manager-production.up.railway.app)，但账户访问由 Telegram 验证。请通过机器人中的**打开应用**按钮进入。可参阅[托管服务指南](docs/hosted-service.zh-CN.md)，其中包含快速上手步骤和可直接分享的推广文案。
+免费套餐就能完成这些操作。你可以邀请家人共用清单。如果需要多扫几张小票、多用几次
+AI 功能，或者让更多人加入，可以用 Telegram Stars 升级。[查看托管服务指南](docs/hosted-service.zh-CN.md)。
+
+Mini App 的地址是 [pantry-manager-production.up.railway.app](https://pantry-manager-production.up.railway.app)。
+请从机器人菜单进入，让 Telegram 确认你的身份。
 
 ## 工作原理
 
-1. **小票照片 → 食品库条目**：向机器人发送照片。配置的 LLM 会解析小票、提取食品及其预计保存期，并将其存入本地 SQLite 数据库。
-2. **每日摘要**：每天早晨在你设置的时间收到一条消息，列出 7 天内将过期的所有食物，并可一键标记已食用、已丢弃、延后提醒，或移至冷藏/冷冻。
-3. **交互式浏览食品库**：在每日定时任务之外，`/pantry` 可以打开同样的摘要、完整有效条目列表，或带有操作按钮的单个条目卡片。
-4. **感知存储方式的保存期**：将条目移入冰箱或冷冻室时，会从存入日期重新计算保存期（单向：默认 → 冷藏 → 冷冻）；数据优先使用整理后的 USDA 表，并以网络搜索和缓存作为回退。
-5. **保存期学习**：应用 `/correct` 提案后，该修正可以帮助系统处理未来导入的同名食品。
-6. **手动添加**：对于没有购物小票的食品，可使用 `/add`。机器人会先展示解析后的提案，再写入数据库。
-7. **根据食品库生成菜谱**：`/cook` 会优先使用即将过期的食材，并遵循你的饮食档案（`/prefs`）推荐菜谱；你可以收藏菜谱，并将缺少的食材加入购物清单。
-8. **膳食计划与反馈**：`/plan 3` 至 `/plan 7` 可创建多日晚餐计划，`/calendar` 可导出计划；烹饪操作和 `/history` 会让食品库数量及膳食历史保持最新。
-9. **自然语言对话**：无需记住所有命令，可以直接告诉机器人“买了牛奶和鸡蛋”“从购物清单中删除牛奶”“把酸奶的过期时间改到周五”或“三文鱼能保存多久？”
-10. **共享家庭与群组**：使用 `/invite` 邀请成员共享食品库、购物清单、额度和计划；在托管模式中，`/bind` 可让同一家庭安全地在群聊中操作。
-11. **Mini App 与计费**：Telegram Mini App 提供账户设置、额度查看、家庭套餐结账、加量包和 Telegram Stars 订阅管理。
-12. **灵活的提供商付费方式**：运营者可以继续使用按量计费的 API 密钥，也可以在不重启机器人的情况下，把单个提供商切换到已有的 Sub2API 订阅。
+1. **拍小票加食材。** 把购物小票拍下来发给机器人，记得拍到顶部的店名或标志。
+   机器人会分开识别商店和食材，估算食材能放多久，再把小票和食材存到 SQLite。
+2. **每天收到提醒。** 到了你选好的时间，机器人会告诉你哪些食材已经过期，哪些会在 7 天内过期。
+   点按钮就能把食材标为已吃、已扔、已冷藏或已冷冻，也可以让机器人晚点提醒。
+3. **查看食材。** 发 `/pantry`，或在 Mini App 点**查看食材**。你可以看完整清单、快到期的
+   食材，或点开某样食材的卡片。也可以按小票、商店、类别或到期日查看，或一次更新多样食材。
+4. **冷藏或冷冻。** 从放进冰箱或冷冻室那天起，机器人会重新估算食材能放多久。
+   食材可以从原来的存放位置移到冷藏，再移到冷冻。机器人会参考保存过的估算、
+   美国农业部（USDA）的食物保存表和网上资料。
+5. **改保存时间。** 用 `/correct` 改正估算。核对后点**应用**，下次添加同名食材时可能用到这次的修正。
+6. **手动加食材。** 手边没有小票，可以用 `/add`。机器人会先列出它听懂的食材，供你核对。
+7. **用现有食材找食谱。** 发 `/cook`，机器人会优先用快过期的食材，也会参考你在
+   `/prefs` 里写的饮食喜好。喜欢的食谱可以收藏，缺的食材可以加进购物清单。
+8. **安排晚饭。** 用 `/plan 3` 到 `/plan 7` 安排接下来几天的晚饭。用 `/calendar` 保存日历文件。
+   做完饭后告诉机器人，它会更新食材数量和 `/history` 里的做饭记录。
+9. **直接和机器人说。** 可以说“买了牛奶和鸡蛋”“从购物清单拿掉牛奶”
+   “把酸奶的到期日改成周五”或“三文鱼能放多久？”
+10. **和家人一起用。** 发 `/invite` 邀请家人一起用食材清单、购物清单、额度和晚饭计划。
+    托管模式下，可以用 `/bind` 把 Telegram 群聊接到同一个家庭。
+11. **用 Mini App 改设置。** 你可以查看已用次数，用 Telegram Stars 买家庭套餐或额外次数，
+    也可以管理自动续费。
+12. **选择 AI 付费方式。** 如果你负责运行机器人，可以用 API 密钥按次付费，也可以在不重启
+    的情况下，把某项服务切换到已有的 Sub2API 订阅。
 
 ## 前置要求
 
@@ -56,11 +79,14 @@ docker compose ps
 docker compose logs -f pantry-manager
 ```
 
-打开 <http://localhost:8000/healthz>，预期响应为 `{"ok": true}`。然后使用 `ALLOWED_TELEGRAM_USER_ID` 对应的 Telegram 账户向机器人发送 `/start`。命名 Docker 卷会在重启之间保留 SQLite 数据库。
+打开 <http://localhost:8000/healthz>。看到 `{"ok": true}` 后，用
+`ALLOWED_TELEGRAM_USER_ID` 对应的账号给机器人发 `/start`。重启后，食材仍存在 Docker 数据卷里。
 
-本地模式有意设计为单用户且不启用计费。Compose 会强制设置 `HOSTED_FEATURES_ENABLED=false`、`OPEN_REGISTRATION=false` 和 `BILLING_ENABLED=false`，因此不会开放家庭邀请、公开注册、额度、套餐、结账或订阅界面。食品库跟踪、收据导入、提醒、菜谱、膳食计划和个人设置仍然可用。
+Compose 默认只给一个人用，并设置 `HOSTED_FEATURES_ENABLED=false`、
+`OPEN_REGISTRATION=false` 和 `BILLING_ENABLED=false`。你可以扫小票、记食材、收提醒、找食谱、
+安排晚饭和改个人设置。家庭邀请、公开注册、额度和付费套餐属于托管模式。
 
-有关 Windows、macOS 和 Linux 的原生安装方法、直接使用 `docker build` / `docker run`、Mini App HTTPS 配置和故障排查，请参阅 [`docs/local-setup.zh-CN.md`](docs/local-setup.zh-CN.md)。
+想在 Windows、macOS 或 Linux 上直接运行，或者为 Mini App 配置 HTTPS，请看[本地安装指南](docs/local-setup.zh-CN.md)。
 
 ### 行为说明
 
@@ -124,35 +150,35 @@ GitHub Actions 独立运行 CI 检查。
 
 | 命令 | 说明 |
 | --- | --- |
-| 发送照片 | 解析购物小票并记录所有食品条目 |
-| `/add 2 lb chicken, dozen eggs` | 无需小票，提议手动添加条目 |
-| `/list` | 显示所有有效食品库条目 |
-| `/list dairy` | 按类别筛选 |
+| 发送照片 | 读小票，把识别到的食材加进清单 |
+| `/add 2 lb chicken, dozen eggs` | 手动加食材，核对后再保存 |
+| `/list` | 看看家里还有哪些食材 |
+| `/list dairy` | 只看乳制品 |
 | `/list week` | 显示 7 天内将过期的条目 |
 | `/list expired` | 显示已经过期的条目 |
-| `/pantry [digest\|<id>]` | 交互式食品库视图——摘要、完整列表或带操作按钮的单个条目卡片 |
-| `/correct <id> <自由文本>` | 提议进行自然语言修正 |
-| `/delete <id>` | 移除错误导入的条目（不会教给未来的导入） |
-| `/digest_at 7` | 设置每日摘要时间（所在时区的 0–23 点） |
+| `/pantry [digest\|<id>]` | 查看快过期的食材、完整清单，或打开单样食材的卡片 |
+| `/correct <id> <自由文本>` | 说说要改哪里，保存前先核对 |
+| `/delete <id>` | 移除加错的食材，保留以前存的保存时间 |
+| `/digest_at 7` | 每天当地时间早上 7 点提醒（可选 0 到 23 点） |
 | `/tz America/New_York` | 设置时区 |
 | `/lang [en\|zh\|fr\|es]` | 显示或设置语言 |
 | `/stats` | 显示食品库统计信息 |
-| `/llm [anthropic\|openai\|gemini\|deepseek]` | 显示或切换 LLM 提供商 |
-| `/prefs [句子]` | 显示或更新家庭饮食档案 |
-| `/cook` | 根据食品库中的食材生成菜谱 |
+| `/llm [anthropic\|openai\|gemini\|deepseek]` | 查看或更换 AI 服务 |
+| `/prefs [句子]` | 查看或修改全家的饮食喜好 |
+| `/cook` | 用家里已有的食材找食谱 |
 | `/history` | 显示家庭已经烹饪的餐食 |
 | `/plan [3-7]` | 创建 3–7 天晚餐计划（默认 5 天） |
 | `/calendar` | 将当前晚餐计划导出为 `.ics` 日历文件 |
-| `/shopping` | 查看待购清单；购买后点击对应条目 |
-| `/favorites` | 查看收藏菜谱；点击后根据当前食品库再次烹饪 |
+| `/shopping` | 看看要买什么。买到了就点一下。 |
+| `/favorites` | 看看收藏的食谱。点开一道菜，就能看到再做一次需要什么。 |
 | `/invite [family]` | 邀请一位成员加入家庭（使用 `family` 创建可重复使用的链接） |
 | `/join <code>` | 加入邀请你的家庭 |
 | `/bind` | 将当前托管群聊绑定到你的家庭 |
 | `/household` | 列出家庭成员 |
 | `/leave` | 离开家庭 |
 | `/remove <id>` | （所有者）从家庭中移除成员 |
-| `/quota` | 显示家庭共享的收据和 AI 操作用量 |
-| `/buy` | 使用 Telegram Stars 购买家庭套餐或额度加量包 |
+| `/quota` | 看看全家扫了多少张小票、用了多少次 AI |
+| `/buy` | 用 Telegram Stars 买家庭套餐或额外次数 |
 | `/billing` | 显示当前订阅状态 |
 | `/help` | 显示所有命令 |
 

@@ -2,16 +2,16 @@
 
 [English](local-setup.md) | [简体中文](local-setup.zh-CN.md)
 
-机器人、调度器、运营机器人、Mini App API 和已构建的 Mini App 前端都在同一个进程中运行。一个 Telegram 机器人令牌只能启动一个进程，因为 Telegram 长轮询不支持同一令牌同时被两个消费者使用。
+一个程序就能运行机器人、安排提醒，并提供 Mini App 页面和 API。设置了运营机器人时，它也在这个程序里运行。每个 Telegram 机器人令牌同一时间只能给一个正在运行的 Pantry Manager 使用。
 
-本地模式是私有的单用户版本。请保持 `HOSTED_FEATURES_ENABLED=false`（默认值）。该设置会禁用公开注册、家庭邀请和成员管理、额度、套餐销售、Telegram Stars 结账及订阅界面，避免在个人电脑上运行仅适用于托管部署的商业和多租户系统。
+本地模式是一台只给你用的私人机器人。保留默认设置 `HOSTED_FEATURES_ENABLED=false`。公开注册、家庭邀请和成员管理、使用额度、付费套餐和 Stars 付款属于托管模式。
 
 ## 1. 创建 Telegram 机器人
 
 1. 在 Telegram 中打开 `@BotFather` 并运行 `/newbot`。
 2. 将机器人令牌复制到 `.env` 中的 `TELEGRAM_BOT_TOKEN`。
 3. 从 `@userinfobot` 获取你的 Telegram 数字 ID，并填入 `ALLOWED_TELEGRAM_USER_ID`。
-4. 配置一个支持图像的 AI 提供商：Anthropic、OpenAI 或 Gemini。DeepSeek 可以处理文本和搜索，但不能作为唯一提供商，因为收据导入需要图像输入。
+4. 填入 Anthropic、OpenAI 或 Gemini 的密钥，让机器人能看懂小票照片。DeepSeek 可以处理文字和搜索。要用 DeepSeek，也请设置一个能看照片的服务。
 
 编辑前，先将 `.env.example` 复制为 `.env`：
 
@@ -25,7 +25,7 @@ Copy-Item .env.example .env
 cp .env.example .env
 ```
 
-切勿提交 `.env`，其中包含机器人和 AI 提供商凭据。
+请把 `.env` 留在自己电脑上。里面有机器人令牌和 AI 服务密钥。
 
 ## 2. 以原生方式启动全部组件
 
@@ -48,7 +48,7 @@ uv sync
 uv run python bin/run.py
 ```
 
-启动时会备份现有 SQLite 数据库、应用 Alembic 迁移、在 `PORT`（默认 8000）启动 HTTP 服务器、注册摘要任务，并启动 Telegram 轮询。访问 <http://localhost:8000/healthz> 确认 HTTP 服务已就绪；响应应为 `{"ok": true}`。
+启动时，Pantry Manager 会先备份现有 SQLite 数据库，再用 Alembic 更新它。接着在 `PORT`（默认 8000）启动 Web 服务，安排提醒，并开始查看 Telegram 消息。打开 <http://localhost:8000/healthz>，看到 `{"ok": true}` 就说明 Web 服务已启动。
 
 如果只修改了 Python 代码，重启进程即可。修改 Mini App 后，请运行 `npm run build` 重新构建 `web/dist`，然后重启。Vite 的独立开发服务器适合界面开发（`cd web && npm run dev`），但在 Telegram 之外会使用模拟数据；集成构建由 Python 进程提供。
 
@@ -94,7 +94,7 @@ docker run --name pantry-manager --env-file .env \
 
 ## 5. 在本地启用 Telegram Mini App
 
-健康检查端点和 API 可以在 localhost 上使用，但 Telegram 要求 Mini App 使用 HTTPS URL。若要测试真实的 Telegram 界面：
+你可以在 localhost 检查服务和 API。想在 Telegram 里打开 Mini App，需要一个公网 HTTPS 地址。
 
 1. 在本地 8000 端口启动应用。
 2. 通过 HTTPS 开发隧道公开该端口。

@@ -243,7 +243,7 @@ export function WorkspaceView({ data, locale, entry, onAccountChanged }: { data:
           <div className="workspace-feature-grid">{categoryFeatures.filter(item => primary.includes(item.command)).map(item => <button key={item.command} type="button" disabled={busy || !state} aria-pressed={feature.command === item.command} onClick={() => choose(item.command)}><Icon name={featureIcons[item.command] ?? category.icon} size={20} /><span>{w(locale, item.command)}</span></button>)}</div>
           {extraFeatures.length > 0 && <><button className="disclosure-button" type="button" disabled={busy || !state} aria-expanded={showMore} aria-controls="more-kitchen-actions" onClick={() => setShowMore(current => !current)}><span>{w(locale, showMore ? 'fewerActions' : 'moreActions')}</span><Icon name="arrow" size={18} /></button><div id="more-kitchen-actions" className="workspace-feature-grid secondary-features" hidden={!showMore}>{extraFeatures.map(item => <button key={item.command} type="button" disabled={busy || !state} aria-pressed={feature.command === item.command} onClick={() => choose(item.command)}><Icon name={featureIcons[item.command] ?? category.icon} size={18} /><span>{w(locale, item.command)}</span></button>)}</div></>}
         </div>
-        <div className="workspace-selected"><small>{w(locale, 'selectedAction')}</small><h3>{w(locale, feature.command)}</h3></div>
+        <div className="workspace-selected"><h3>{w(locale, feature.command)}</h3></div>
         <form onSubmit={submit} onChange={() => setConfirmation(false)}>
           <fieldset className="workspace-action" disabled={busy || !state}>
             <legend>{w(locale, feature.command)}</legend>
@@ -271,7 +271,7 @@ export function WorkspaceView({ data, locale, entry, onAccountChanged }: { data:
         <div className="workspace-results-heading"><h2>{w(locale, 'results')}</h2><button className="button secondary compact" type="button" onClick={() => loadWorkspace().then(result => { if (active.current) { setState(result); setError(null) } }).catch(() => { if (active.current) setError(w(locale, 'error')) })}><Icon name="refresh" size={16} />{w(locale, 'refresh')}</button></div>
         {state?.error && <p className="workspace-error" role="alert">{state.error}</p>}
         <div role="status">{busy && <p>{w(locale, 'loading')}</p>}{state?.notices.map((notice, index) => <p className="workspace-notice" key={index}>{notice}</p>)}</div>
-        {!cards.length && !busy && <div className="workspace-empty"><span className="icon-disc"><Icon name="recipes" size={24} /></span><strong>{w(locale, state ? 'ready' : 'connecting')}</strong><p>{w(locale, 'empty')}</p></div>}
+        {!cards.length && !busy && <div className="workspace-empty"><span className="icon-disc"><Icon name="recipes" size={24} /></span>{state ? <p>{w(locale, 'empty')}</p> : <strong>{w(locale, 'connecting')}</strong>}</div>}
         {cards[0] && renderCard(cards[0], true)}
         {cards.length > 1 && <details className="workspace-history"><summary>{w(locale, 'earlierResults')} <span className="history-count">{cards.length - 1}</span><Icon name="arrow" size={18} /></summary>{cards.slice(1).map(card => renderCard(card))}</details>}
       </section>

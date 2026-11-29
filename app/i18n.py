@@ -62,136 +62,136 @@ MESSAGES: dict[str, dict[str, str]] = {
     "batch.status.tossed": {"en": "tossed", "zh": "已丢弃", "fr": "jetés", "es": "desechados"},
     "batch.status.removed": {"en": "removed", "zh": "已移除", "fr": "retirés", "es": "eliminados"},
     "miniapp.capacity": {
-        "en": "workspace capacity reached",
-        "zh": "厨房服务已满，请稍后重试。",
-        "fr": "Le service est complet. Réessayez plus tard.",
-        "es": "El servicio está lleno. Inténtalo más tarde.",
+        "en": "The Kitchen is busy. Try again in a moment.",
+        "zh": "厨房现在有点忙，请稍后再试。",
+        "fr": "La cuisine est occupée. Réessayez dans un instant.",
+        "es": "La cocina está ocupada. Inténtalo en un momento.",
     },
     "miniapp.request_id": {
-        "en": "request ID required",
-        "zh": "请求标识缺失，请刷新后重试。",
-        "fr": "Identifiant de requête manquant. Actualisez et réessayez.",
-        "es": "Falta el identificador de solicitud. Actualiza e inténtalo de nuevo.",
+        "en": "Tap Refresh, then try again.",
+        "zh": "点“刷新”，再试一次。",
+        "fr": "Appuyez sur Actualiser, puis réessayez.",
+        "es": "Pulsa Actualizar y vuelve a intentarlo.",
     },
     "miniapp.expired": {
-        "en": "workspace expired; reload before trying again",
-        "zh": "厨房会话已过期，请刷新后重试。",
-        "fr": "La session a expiré. Actualisez avant de réessayer.",
-        "es": "La sesión ha caducado. Actualiza antes de reintentar.",
+        "en": "The Kitchen has timed out. Reload the app before trying again.",
+        "zh": "厨房页面已超时，请重新打开应用再试。",
+        "fr": "La session a expiré. Rechargez l’application avant de réessayer.",
+        "es": "La sesión ha caducado. Vuelve a cargar la app antes de intentarlo.",
     },
     "miniapp.busy": {
-        "en": "wait for the current action to finish",
-        "zh": "请等待当前操作完成。",
-        "fr": "Attendez la fin de l’action en cours.",
-        "es": "Espera a que termine la acción actual.",
+        "en": "Wait for the current action to finish.",
+        "zh": "等刚才的操作做完再继续。",
+        "fr": "Attendez que l’action en cours se termine.",
+        "es": "Espera a que termine lo que está en curso.",
     },
     "miniapp.invalid_kind": {
-        "en": "invalid request kind",
-        "zh": "请求类型无效，请重新选择功能。",
-        "fr": "Type de requête non valide. Choisissez à nouveau une fonction.",
-        "es": "Tipo de solicitud no válido. Vuelve a elegir una función.",
+        "en": "Pick an action and try again.",
+        "zh": "重新选一个操作，再试一次。",
+        "fr": "Choisissez une action et réessayez.",
+        "es": "Elige una acción y vuelve a intentarlo.",
     },
     "miniapp.text_length": {
-        "en": "text must be at most 4000 characters",
-        "zh": "文本不能超过 4000 个字符。",
-        "fr": "Le texte ne doit pas dépasser 4 000 caractères.",
-        "es": "El texto no puede superar los 4000 caracteres.",
+        "en": "Keep your message to 4,000 characters or fewer.",
+        "zh": "请把消息缩短到 4,000 字符以内。",
+        "fr": "Limitez votre message à 4 000 caractères.",
+        "es": "Escribe un mensaje de 4000 caracteres como máximo.",
     },
     "miniapp.invalid_card": {
-        "en": "invalid card ID",
-        "zh": "结果标识无效，请刷新。",
-        "fr": "Identifiant de résultat non valide. Actualisez.",
-        "es": "Identificador de resultado no válido. Actualiza.",
+        "en": "This result could not open. Tap Refresh.",
+        "zh": "这条结果打不开。请点“刷新”。",
+        "fr": "Impossible d’ouvrir ce résultat. Appuyez sur Actualiser.",
+        "es": "No se pudo abrir este resultado. Pulsa Actualizar.",
     },
     "miniapp.card_expired": {
-        "en": "card expired; open the feature again",
-        "zh": "此结果已过期，请重新打开功能。",
-        "fr": "Ce résultat a expiré. Ouvrez à nouveau la fonction.",
-        "es": "Este resultado ha caducado. Vuelve a abrir la función.",
+        "en": "This result expired. Open the same action again.",
+        "zh": "这条结果已过期。请重新打开刚才的操作。",
+        "fr": "Ce résultat a expiré. Ouvrez à nouveau la même action.",
+        "es": "Este resultado ha caducado. Abre de nuevo la misma acción.",
     },
     "miniapp.card_changed": {
-        "en": "card changed; refresh before trying again",
-        "zh": "此结果已更新，请刷新后重试。",
-        "fr": "Ce résultat a changé. Actualisez avant de réessayer.",
-        "es": "Este resultado ha cambiado. Actualiza antes de reintentar.",
+        "en": "This result changed. Tap Refresh before trying again.",
+        "zh": "这条结果有更新。请先点“刷新”再试。",
+        "fr": "Ce résultat a changé. Appuyez sur Actualiser avant de réessayer.",
+        "es": "Este resultado ha cambiado. Pulsa Actualizar antes de reintentar.",
     },
     "miniapp.invalid_action": {
-        "en": "invalid action",
-        "zh": "此操作无效，请刷新后重试。",
-        "fr": "Action non valide. Actualisez et réessayez.",
-        "es": "Acción no válida. Actualiza e inténtalo de nuevo.",
+        "en": "This button could not finish the action. Tap Refresh and try again.",
+        "zh": "这个按钮没能完成操作。请点“刷新”再试。",
+        "fr": "Ce bouton n’a pas pu terminer l’action. Appuyez sur Actualiser et réessayez.",
+        "es": "El botón no pudo completar la acción. Pulsa Actualizar y vuelve a intentarlo.",
     },
     "miniapp.no_reply": {
-        "en": "this card does not accept replies",
-        "zh": "此结果不接受回复。",
-        "fr": "Ce résultat n’accepte pas de réponse.",
-        "es": "Este resultado no acepta respuestas.",
+        "en": "You can reply only when a result asks what to fix.",
+        "zh": "结果问你要改哪里时，才可以回复。",
+        "fr": "Vous pouvez répondre quand un résultat vous demande quoi corriger.",
+        "es": "Puedes responder cuando un resultado te pregunta qué corregir.",
     },
     "miniapp.unknown_command": {
-        "en": "unknown command",
-        "zh": "此功能不存在，请重新选择。",
-        "fr": "Fonction inconnue. Choisissez à nouveau.",
-        "es": "Función desconocida. Vuelve a elegir.",
+        "en": "Choose a different action.",
+        "zh": "请换一个操作。",
+        "fr": "Choisissez une autre action.",
+        "es": "Elige otra acción.",
     },
     "miniapp.receipt_required": {
-        "en": "receipt image required",
-        "zh": "请选择购物小票照片。",
-        "fr": "Choisissez une photo du ticket.",
-        "es": "Elige una foto del recibo.",
+        "en": "Choose a photo of your receipt.",
+        "zh": "请选一张购物小票照片。",
+        "fr": "Choisissez une photo de votre ticket.",
+        "es": "Elige una foto de tu recibo.",
     },
     "miniapp.invalid_request": {
-        "en": "invalid request",
-        "zh": "请求无效，请检查信息后重试。",
-        "fr": "Requête non valide. Vérifiez les informations et réessayez.",
-        "es": "Solicitud no válida. Comprueba los datos e inténtalo de nuevo.",
+        "en": "Check what you entered and try again.",
+        "zh": "看看填的内容对不对，再试一次。",
+        "fr": "Vérifiez ce que vous avez saisi et réessayez.",
+        "es": "Revisa lo que has escrito y vuelve a intentarlo.",
     },
     "miniapp.limit": {
-        "en": "workspace action limit reached; reopen in one hour",
-        "zh": "已达到本次厨房会话操作上限，请一小时后重新打开。",
-        "fr": "Limite d’actions atteinte. Rouvrez la cuisine dans une heure.",
-        "es": "Límite de acciones alcanzado. Abre la cocina de nuevo en una hora.",
+        "en": "You’ve reached the Kitchen’s action limit. Open it again in an hour.",
+        "zh": "这次能做的操作已经用完了。请一小时后重新打开厨房。",
+        "fr": "Vous avez atteint la limite d’actions. Rouvrez la cuisine dans une heure.",
+        "es": "Llegaste al límite de acciones. Abre la cocina en una hora.",
     },
     "miniapp.binding_unavailable": {
-        "en": "group binding is unavailable",
-        "zh": "暂时无法关联群组。",
-        "fr": "La connexion au groupe est indisponible.",
-        "es": "La conexión al grupo no está disponible.",
+        "en": "Connecting a Telegram group is unavailable right now.",
+        "zh": "现在还连不上 Telegram 群组。",
+        "fr": "La connexion à un groupe Telegram est indisponible pour le moment.",
+        "es": "Ahora no puedes conectar un grupo de Telegram.",
     },
     "miniapp.group_admin": {
-        "en": "Only a verified Telegram group administrator can connect this group.",
-        "zh": "只有经过验证的 Telegram 群组管理员才能关联此群组。",
-        "fr": "Seul un administrateur vérifié du groupe Telegram peut connecter ce groupe.",
-        "es": "Solo un administrador verificado del grupo de Telegram puede conectar este grupo.",
+        "en": "Telegram must confirm that you’re an admin of this group before you can connect it.",
+        "zh": "请先确认你是这个 Telegram 群的管理员，再连接。",
+        "fr": "Telegram doit confirmer que vous administrez ce groupe avant de le connecter.",
+        "es": "Telegram debe confirmar que administras este grupo para que puedas conectarlo.",
     },
     "miniapp.assistant_unavailable": {
-        "en": "Natural-language assistance is unavailable. Choose a feature below.",
-        "zh": "自然语言助手暂不可用，请选择一项功能。",
-        "fr": "L’assistant en langage naturel est indisponible. Choisissez une fonction.",
-        "es": "El asistente de lenguaje natural no está disponible. Elige una función.",
+        "en": "The bot can’t answer typed requests right now. Pick an action below.",
+        "zh": "机器人现在答不了文字消息，请在下面选一个操作。",
+        "fr": "Le bot ne peut pas répondre aux messages écrits pour le moment. Choisissez une action ci-dessous.",
+        "es": "El bot no puede responder a mensajes escritos ahora. Elige una acción abajo.",
     },
     "miniapp.failed": {
-        "en": "The action could not finish. Check the result before trying again.",
-        "zh": "操作未能完成，请检查结果后再重试。",
-        "fr": "L’action n’a pas pu se terminer. Vérifiez le résultat avant de réessayer.",
-        "es": "La acción no pudo terminar. Comprueba el resultado antes de reintentar.",
+        "en": "This action stopped early. Check the result before trying again.",
+        "zh": "这个操作没做完。请先看结果，再决定要不要重试。",
+        "fr": "Cette action s’est arrêtée. Vérifiez le résultat avant de réessayer.",
+        "es": "La acción se detuvo. Comprueba el resultado antes de reintentar.",
     },
     "miniapp.invalid_json": {
-        "en": "invalid JSON",
-        "zh": "请求格式无效，请刷新后重试。",
-        "fr": "Format de requête non valide. Actualisez et réessayez.",
-        "es": "Formato de solicitud no válido. Actualiza e inténtalo de nuevo.",
+        "en": "This action could not open. Reload the app and try again.",
+        "zh": "这个操作打不开。请重新打开应用，再试一次。",
+        "fr": "Impossible d’ouvrir cette action. Rechargez l’application et réessayez.",
+        "es": "No se pudo abrir la acción. Vuelve a cargar la app e inténtalo de nuevo.",
     },
     "miniapp.object_required": {
-        "en": "JSON object required",
-        "zh": "请求内容无效，请刷新后重试。",
-        "fr": "Contenu de requête non valide. Actualisez et réessayez.",
-        "es": "Contenido de solicitud no válido. Actualiza e inténtalo de nuevo.",
+        "en": "This action could not open. Reload the app and try again.",
+        "zh": "这个操作打不开。请重新打开应用，再试一次。",
+        "fr": "Impossible d’ouvrir cette action. Rechargez l’application et réessayez.",
+        "es": "No se pudo abrir la acción. Vuelve a cargar la app e inténtalo de nuevo.",
     },
     "miniapp.receipt_format": {
-        "en": "upload a JPEG or PNG receipt, up to 10 MB",
-        "zh": "请上传 JPEG 或 PNG 小票照片，最大 10 MB。",
-        "fr": "Envoyez une photo du ticket au format JPEG ou PNG, 10 Mo maximum.",
-        "es": "Sube una foto del recibo en JPEG o PNG, de hasta 10 MB.",
+        "en": "Choose a JPEG or PNG receipt photo up to 10 MB.",
+        "zh": "请选一张不超过 10 MB 的 JPEG 或 PNG 小票照片。",
+        "fr": "Choisissez une photo du ticket au format JPEG ou PNG, de 10 Mo maximum.",
+        "es": "Elige una foto del recibo en JPEG o PNG, de hasta 10 MB.",
     },
     "pantry.marked.ate": {
         "en": "#{id} marked ate",
@@ -1378,44 +1378,48 @@ MESSAGES: dict[str, dict[str, str]] = {
     },
     "help.overview": {
         "en": (
-            "I track your groceries and remind you before they expire.\n\n"
-            "Just message me:\n"
+            "I keep a list of your food and tell you what to use soon.\n"
+            "\n"
+            "Send a photo of a grocery receipt, or type something like:\n"
             "  \"bought milk and two avocados\"\n"
             "  \"ate the yogurt\"\n"
             "  \"how long does salmon keep?\"\n"
-            "…or send a photo of a receipt.\n\n"
-            "Core commands: /pantry · /cook · /help\n"
-            "Pick a topic for the full command list:"
+            "\n"
+            "Use /pantry to see your food or /cook to find a recipe.\n"
+            "Tap a topic below to see more commands."
         ),
         "zh": (
-            "我帮你追踪食品杂货，并在过期前提醒你。\n\n"
-            "直接给我发消息：\n"
+            "我帮你记住家里有什么食材，也会提醒你哪些要先吃。\n"
+            "\n"
+            "发张购物小票照片，或者直接告诉我：\n"
             "  “买了牛奶和两个牛油果”\n"
             "  “吃完了酸奶”\n"
             "  “三文鱼能放多久？”\n"
-            "……或发送收据照片。\n\n"
-            "核心命令：/pantry · /cook · /help\n"
-            "选择一个主题查看完整命令列表："
+            "\n"
+            "发 /pantry 看食材，发 /cook 找食谱。\n"
+            "点下面的分类可以看更多命令。"
         ),
         "fr": (
-            "Je suis les courses et vous rappelle avant qu'elles n'expirent.\n\n"
-            "Écrivez-moi simplement :\n"
+            "Je tiens la liste de vos aliments et je vous dis quoi utiliser bientôt.\n"
+            "\n"
+            "Envoyez une photo de votre ticket de courses ou écrivez :\n"
             "  « acheté du lait et deux avocats »\n"
             "  « mangé le yaourt »\n"
             "  « combien de temps se conserve le saumon ? »\n"
-            "…ou envoyez une photo d'un reçu.\n\n"
-            "Commandes principales : /pantry · /cook · /help\n"
-            "Choisissez un sujet pour la liste complète des commandes :"
+            "\n"
+            "Tapez /pantry pour voir vos aliments ou /cook pour trouver une recette.\n"
+            "Choisissez un sujet ci-dessous pour voir d’autres commandes."
         ),
         "es": (
-            "Sigo tus compras y te aviso antes de que caduquen.\n\n"
-            "Solo escríbeme:\n"
+            "Llevo una lista de tu comida y te digo qué conviene usar pronto.\n"
+            "\n"
+            "Envía una foto de un recibo o escribe algo como:\n"
             "  \"compré leche y dos aguacates\"\n"
             "  \"me comí el yogur\"\n"
             "  \"¿cuánto dura el salmón?\"\n"
-            "…o envía una foto de un recibo.\n\n"
-            "Comandos principales: /pantry · /cook · /help\n"
-            "Elige un tema para ver la lista completa de comandos:"
+            "\n"
+            "Usa /pantry para ver tu comida o /cook para buscar una receta.\n"
+            "Toca un tema abajo para ver más comandos."
         ),
     },
     "help.topic.pantry": {
@@ -1577,73 +1581,66 @@ MESSAGES: dict[str, dict[str, str]] = {
     "btn.help.back": {"en": "⬅ Back", "zh": "⬅ 返回", "fr": "⬅ Retour", "es": "⬅ Atrás"},
     "start.tour": {
         "en": (
-            "Here's how to use me:\n\n"
-            "📸 Send a photo of a grocery receipt — I'll track everything on it.\n"
-            "💬 Or just tell me things:\n"
+            "Send me a photo of a grocery receipt to start your food list. You can also say:\n"
             "  \"bought milk and two avocados\"\n"
             "  \"ate the yogurt\"\n"
-            "  \"how long does salmon keep?\"\n\n"
-            "🌅 Every morning I'll send a digest of what's expiring.\n"
-            "Useful commands: /pantry (what you have) · /cook (recipe from your pantry) · /help (everything else)"
+            "  \"how long does salmon keep?\"\n"
+            "\n"
+            "I’ll send you a daily reminder about food that will expire soon.\n"
+            "Tap /pantry to see your food, /cook to find a recipe, or /help for more."
         ),
         "zh": (
-            "使用方法：\n\n"
-            "📸 发送一张购物收据照片——我会记录上面的所有食品。\n"
-            "💬 或者直接告诉我：\n"
+            "先发我一张购物小票照片，我会帮你列出买的食材。你也可以直接说：\n"
             "  “买了牛奶和两个牛油果”\n"
             "  “吃完了酸奶”\n"
-            "  “三文鱼能放多久？”\n\n"
-            "🌅 我每天早上会发送一份即将过期的摘要。\n"
-            "常用命令：/pantry（你有什么）· /cook（根据你的食材库存推荐食谱）· /help（其他所有命令）"
+            "  “三文鱼能放多久？”\n"
+            "\n"
+            "我每天会提醒你哪些食材快过期。\n"
+            "点 /pantry 看食材，点 /cook 找食谱，点 /help 看更多。"
         ),
         "fr": (
-            "Voici comment m'utiliser :\n\n"
-            "📸 Envoyez une photo d'un reçu d'épicerie — je suivrai tout ce qui s'y trouve.\n"
-            "💬 Ou dites-moi simplement :\n"
+            "Envoyez-moi une photo de votre ticket de courses pour commencer votre liste. Vous pouvez aussi écrire :\n"
             "  « acheté du lait et deux avocats »\n"
             "  « mangé le yaourt »\n"
-            "  « combien de temps se conserve le saumon ? »\n\n"
-            "🌅 Chaque matin, je vous enverrai un résumé de ce qui expire.\n"
-            "Commandes utiles : /pantry (ce que vous avez) · /cook (recette à partir de votre garde-manger) · /help (le reste)"
+            "  « combien de temps se conserve le saumon ? »\n"
+            "\n"
+            "Chaque jour, je vous rappelle quels aliments vont bientôt se périmer.\n"
+            "Appuyez sur /pantry pour voir vos aliments, sur /cook pour une recette ou sur /help pour plus d’aide."
         ),
         "es": (
-            "Así es como usarme:\n\n"
-            "📸 Envía una foto de un recibo de compras — rastrearé todo lo que contenga.\n"
-            "💬 O simplemente dime cosas:\n"
+            "Envíame una foto de un recibo de compras para empezar tu lista. También puedes escribir:\n"
             "  \"compré leche y dos aguacates\"\n"
             "  \"me comí el yogur\"\n"
-            "  \"¿cuánto dura el salmón?\"\n\n"
-            "🌅 Cada mañana te enviaré un resumen de lo que está por caducar.\n"
-            "Comandos útiles: /pantry (lo que tienes) · /cook (receta de tu despensa) · /help (todo lo demás)"
+            "  \"¿cuánto dura el salmón?\"\n"
+            "\n"
+            "Cada día te aviso qué alimentos caducan pronto.\n"
+            "Toca /pantry para ver tu comida, /cook para buscar una receta o /help para más ayuda."
         ),
     },
     "start.ready": {
         "en": (
-            "Pantry bot ready.\n"
-            "Timezone: {tz} (change with /tz <IANA>)\n"
-            "Daily digest hour: {digest_hour}:00 "
-            "(change with /digest_at <0..23>)\n"
-            "Type /help to see all commands."
+            "Your pantry is ready.\n"
+            "Time zone: {tz} (change it with /tz <IANA>)\n"
+            "Daily reminder: {digest_hour}:00 (change it with /digest_at <0..23>)\n"
+            "Tap /help for more commands."
         ),
         "zh": (
-            "食材库存机器人已就绪。\n"
-            "时区：{tz}（使用 /tz <IANA> 更改）\n"
-            "每日摘要时间：{digest_hour}:00（使用 /digest_at <0..23> 更改）\n"
-            "输入 /help 查看所有命令。"
+            "食材清单准备好了。\n"
+            "时区是 {tz}，可以用 /tz <IANA> 修改。\n"
+            "每天 {digest_hour}:00 提醒，可以用 /digest_at <0..23> 修改。\n"
+            "点 /help 看更多命令。"
         ),
         "fr": (
-            "Bot garde-manger prêt.\n"
-            "Fuseau horaire : {tz} (changez avec /tz <IANA>)\n"
-            "Heure du résumé quotidien : {digest_hour}:00 "
-            "(changez avec /digest_at <0..23>)\n"
-            "Tapez /help pour voir toutes les commandes."
+            "Votre garde-manger est prêt.\n"
+            "Fuseau horaire : {tz} (pour le changer, tapez /tz <IANA>)\n"
+            "Rappel quotidien : {digest_hour}:00 (pour le changer, tapez /digest_at <0..23>)\n"
+            "Appuyez sur /help pour voir d’autres commandes."
         ),
         "es": (
-            "Bot de despensa listo.\n"
-            "Zona horaria: {tz} (cambia con /tz <IANA>)\n"
-            "Hora del resumen diario: {digest_hour}:00 "
-            "(cambia con /digest_at <0..23>)\n"
-            "Escribe /help para ver todos los comandos."
+            "Tu despensa está lista.\n"
+            "Zona horaria: {tz} (cámbiala con /tz <IANA>)\n"
+            "Aviso diario: {digest_hour}:00 (cámbialo con /digest_at <0..23>)\n"
+            "Toca /help para ver más comandos."
         ),
     },
     # -----------------------------------------------------------------------

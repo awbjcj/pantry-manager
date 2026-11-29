@@ -2,15 +2,13 @@
 
 [English](local-setup.md) | [简体中文](local-setup.zh-CN.md)
 
-The bot, scheduler, operator bot, Mini App API, and built Mini App frontend all
-run in one process. Run only one process for a Telegram bot token: Telegram
-long-polling does not support two consumers using the same token.
+One program runs the bot, schedules reminders, and serves the Mini App and its
+API. It also runs the operator bot if you set one up. For each Telegram bot
+token, run only one copy of Pantry Manager at a time.
 
-Local mode is a private, single-user edition. Keep
-`HOSTED_FEATURES_ENABLED=false` (the default). It disables public registration,
-household invites/membership, quotas, plan sales, Telegram Stars checkout, and
-subscription UI. This avoids running deployment-only commercial and
-multi-tenant systems on a personal machine.
+Local mode gives you a private bot for one person. Leave
+`HOSTED_FEATURES_ENABLED=false`, the default. Hosted mode is for public
+sign-ups, household invites and membership, usage limits, and paid plans.
 
 ## 1. Create the Telegram bot
 
@@ -18,9 +16,9 @@ multi-tenant systems on a personal machine.
 2. Copy the bot token into `TELEGRAM_BOT_TOKEN` in `.env`.
 3. Get your numeric Telegram ID from `@userinfobot` and put it in
    `ALLOWED_TELEGRAM_USER_ID`.
-4. Configure one image-capable AI provider: Anthropic, OpenAI, or Gemini.
-   DeepSeek can handle text and search, but cannot be the only provider because
-   receipt ingest needs image input.
+4. Add a key for Anthropic, OpenAI, or Gemini so the bot can read receipt
+   photos. DeepSeek can handle text and search. To use it, also set up one
+   of the services that reads photos.
 
 Copy `.env.example` to `.env` before editing it:
 
@@ -34,7 +32,7 @@ Copy-Item .env.example .env
 cp .env.example .env
 ```
 
-Never commit `.env`; it contains bot and provider credentials.
+Keep `.env` private. It holds your bot token and AI service keys.
 
 ## 2. Start everything natively
 
@@ -57,10 +55,10 @@ uv sync
 uv run python bin/run.py
 ```
 
-Startup backs up the existing SQLite database, applies Alembic migrations,
-starts the HTTP server on `PORT` (8000 by default), registers digest jobs, and
-starts Telegram polling. Confirm the HTTP side is ready at
-<http://localhost:8000/healthz>. The response should be `{"ok": true}`.
+When Pantry Manager starts, it backs up the existing SQLite database and runs
+Alembic to update it. Then it starts the web server on `PORT` (8000 by default),
+schedules reminders, and starts checking for Telegram messages. Open
+<http://localhost:8000/healthz>. Look for `{"ok": true}`.
 
 After changing only Python code, restart the process. After changing the Mini
 App, rebuild `web/dist` with `npm run build` and restart. Vite's standalone dev
@@ -115,8 +113,8 @@ each trailing `\` with PowerShell's backtick continuation character.
 
 ## 5. Enable the Telegram Mini App locally
 
-The health endpoint and API work on localhost, but Telegram requires an HTTPS
-URL for a Mini App. To test the real Telegram UI:
+You can check the server and API on localhost. To open the Mini App inside
+Telegram, give it a public HTTPS address.
 
 1. Start the app locally on port 8000.
 2. Expose that port through an HTTPS development tunnel.
