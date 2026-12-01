@@ -173,11 +173,10 @@ def authorize(
     return user
 
 
-def observe_destination(
-    session: Session, *, user: User, conversation: ConversationRef, now: datetime
-):
-    if conversation.kind != "direct":
-        return None
+def ensure_destination(
+    session: Session, *, user: User, conversation: ConversationRef
+) -> NotificationDestination:
+    """Create a destination while preserving any recorded reminder preference."""
     destination = session.exec(
         select(NotificationDestination).where(
             NotificationDestination.connection_id == conversation.connection_id,
@@ -186,11 +185,37 @@ def observe_destination(
         )
     ).first()
     if destination is None:
+        # Legacy Telegram cron already sends for users with no destination rows.
+        # Carry that default forward only for their saved chat and only once.
+        legacy_default = (
+            conversation.connection_id == "legacy-telegram"
+            and user.chat_id is not None
+            and conversation.external_conversation_id == str(user.chat_id)
+            and user.membership_active
+            and not user.banned
+            and session.exec(
+                select(NotificationDestination.id)
+                .where(NotificationDestination.user_id == user.id)
+                .limit(1)
+            ).first()
+            is None
+        )
         destination = NotificationDestination(
             user_id=user.id,
             connection_id=conversation.connection_id,
             external_conversation_id=conversation.external_conversation_id,
+            opted_in=legacy_default,
         )
+        session.add(destination)
+    return destination
+
+
+def observe_destination(
+    session: Session, *, user: User, conversation: ConversationRef, now: datetime
+):
+    if conversation.kind != "direct":
+        return None
+    destination = ensure_destination(session, user=user, conversation=conversation)
     if destination.user_id != user.id:
         raise MessagingError(
             ErrorCode.FORBIDDEN, "Destination belongs to another account"

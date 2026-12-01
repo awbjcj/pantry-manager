@@ -16,6 +16,7 @@ from app.messaging.contracts import (
     IncomingEvent,
     TextReceived,
 )
+from app.messaging.identity_service import ensure_destination
 from app.models import (
     ExternalIdentity,
     MessagingConnection,
@@ -56,22 +57,30 @@ def import_legacy(runtime):
                         connection_id=key[0], external_user_id=key[1], user_id=user.id
                     )
                 )
-            destination = session.exec(
-                select(NotificationDestination).where(
-                    NotificationDestination.connection_id == row.id,
-                    NotificationDestination.external_conversation_id
-                    == str(user.chat_id),
-                )
-            ).first()
-            if destination is None and user.chat_id is not None:
-                session.add(
-                    NotificationDestination(
+            if user.chat_id is not None:
+                destination = ensure_destination(
+                    session,
+                    user=user,
+                    conversation=ConversationRef(
                         connection_id=row.id,
                         external_conversation_id=str(user.chat_id),
-                        user_id=user.id,
-                        opted_in=user.membership_active and not user.banned,
-                    )
+                    ),
                 )
+                # Repair duplicate subscriptions created by older imports.
+                # Selecting legacy Telegram explicitly clears all managed opt-ins.
+                if destination.user_id == user.id and destination.opted_in:
+                    managed = session.exec(
+                        select(NotificationDestination.id)
+                        .where(
+                            NotificationDestination.user_id == user.id,
+                            NotificationDestination.connection_id != row.id,
+                            col(NotificationDestination.opted_in).is_(True),
+                        )
+                        .limit(1)
+                    ).first()
+                    if managed is not None:
+                        destination.opted_in = False
+                        session.add(destination)
         session.commit()
 
 

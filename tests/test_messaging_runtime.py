@@ -15,9 +15,11 @@ from sqlmodel import select
 
 from app.client_set import PerUserClients
 from app.connection_admin import register_connection_routes
+from app.household_service import provision_solo_household
 from app.llm import LLMResult, ParsedItem, ParseResult
 from app.messaging.adapters.http import checked_image, download
 from app.messaging.adapters.whatsapp import WhatsAppAdapter
+from app.messaging.bootstrap import import_legacy, verify_legacy
 from app.messaging.contracts import (
     ChatMessage,
     DeliveryRequest,
@@ -38,10 +40,12 @@ from app.models import (
     MessagingConnection,
     MessagingInbox,
     MessagingOutbox,
+    NotificationDestination,
     PantryItem,
     Receipt,
     User,
 )
+from app.scheduler import send_digest_once
 from tests.fakes import FakeLLMClient
 from tests.test_messaging import NOW, event, member
 from tests.test_messaging import state as state  # noqa: PLC0414 - import pytest fixture
@@ -152,17 +156,33 @@ async def test_native_photo_reuses_ingestion_without_telegram_object(
 
 
 @pytest.mark.asyncio
-async def test_digest_is_once_per_local_day_and_selected_destination(state):
-    user = member(state)
+@pytest.mark.parametrize("stale_legacy_selection", [False, True])
+async def test_digest_is_once_per_local_day_and_selected_destination(
+    state, stale_legacy_selection
+):
+    import_legacy(state)
+    verify_legacy(state, SimpleNamespace(id=123))
+    user_id = member(state).id
     with state.session_factory() as session:
-        user = session.get(User, user.id)
+        user = session.get(User, user_id)
+        assert user is not None
         user.tz, user.digest_hour = "UTC", 8
+        user.telegram_id, user.chat_id = 42, 42
         session.add(user)
         destination = observe_destination(
             session, user=user, conversation=event().conversation, now=NOW
         )
         assert destination is not None
         select_destination(session, user=user, destination=destination, enabled=True)
+        if stale_legacy_selection:
+            session.add(
+                NotificationDestination(
+                    user_id=user.id,
+                    connection_id="legacy-telegram",
+                    external_conversation_id="42",
+                    opted_in=True,
+                )
+            )
         session.add(
             PantryItem(
                 household_id=user.household_id,
@@ -180,12 +200,110 @@ async def test_digest_is_once_per_local_day_and_selected_destination(state):
             )
         )
         session.commit()
+    import_legacy(state)
+    bot = SimpleNamespace(send_message=AsyncMock())
+    assert not await send_digest_once(
+        user_id=user_id,
+        bot=bot,
+        session_factory=state.session_factory,
+        today_provider=lambda tz: NOW.date(),
+    )
+    bot.send_message.assert_not_awaited()
     await state.prepare_digests()
     await state.prepare_digests()
     with state.session_factory() as session:
         assert len(session.exec(select(DigestRun)).all()) == 1
         rows = session.exec(select(MessagingOutbox)).all()
         assert len(rows) == 1 and rows[0].connection_id == "s"
+
+
+@pytest.mark.asyncio
+async def test_legacy_link_preserves_reminders_for_user_registered_after_startup(state):
+    import_legacy(state)
+    verify_legacy(state, SimpleNamespace(id=123))
+    with state.session_factory() as session:
+        user = User(telegram_id=42, chat_id=42, household_id=0, created_at=NOW)
+        provision_solo_household(session, user, created_at=NOW)
+        session.add(
+            PantryItem(
+                household_id=user.household_id,
+                raw_name="Apple",
+                normalized_name="apple",
+                category="produce",
+                qty=1,
+                purchased_on=NOW.date(),
+                expires_on=NOW.date(),
+                shelf_life_days=1,
+                shelf_life_source="llm",
+                ingest_shelf_life_source="llm",
+                created_via="manual",
+                created_at=NOW,
+            )
+        )
+        session.commit()
+
+    incoming = event("/link", provider="legacy-telegram", user="42", channel="42")
+    await state.process(incoming, operation="link")
+    bot = SimpleNamespace(send_message=AsyncMock())
+
+    async def send_digest():
+        return await send_digest_once(
+            user_id=42,
+            bot=bot,
+            session_factory=state.session_factory,
+            today_provider=lambda tz: NOW.date(),
+        )
+
+    assert await send_digest()
+    assert bot.send_message.await_args.kwargs["chat_id"] == 42
+
+    await state.process(
+        event("/reminders off", provider="legacy-telegram", user="42", channel="42"),
+        operation="opt-out",
+    )
+    await state.process(incoming, operation="link-again")
+    import_legacy(state)
+    assert not await send_digest()
+    bot.send_message.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("reminders_enabled", [False, True])
+async def test_legacy_import_preserves_linked_accounts_reminder_choice(
+    state, reminders_enabled
+):
+    import_legacy(state)
+    verify_legacy(state, SimpleNamespace(id=123))
+    user = member(state)
+    await state.process(
+        event("/reminders on" if reminders_enabled else "/reminders off"),
+        operation="reminder-choice",
+    )
+    await state.process(event("/link"), operation="start-link")
+    with state.session_factory() as session:
+        reply = session.exec(
+            select(MessagingOutbox).where(
+                MessagingOutbox.delivery_key == "start-link:identity"
+            )
+        ).one()
+        text = json.loads(reply.request_json)["content"]["text"]
+    token = text.split("link ", 1)[1].split()[0]
+    await state.process(
+        event(f"/link {token}", provider="legacy-telegram", user="42", channel="42"),
+        operation="redeem-link",
+    )
+    await state.process(event(f"/confirm_link {token}"), operation="confirm-link")
+
+    import_legacy(state)
+    import_legacy(state)
+    with state.session_factory() as session:
+        linked_user = session.get(User, user.id)
+        assert linked_user is not None and linked_user.telegram_id == 42
+        destinations = session.exec(select(NotificationDestination)).all()
+        assert {row.connection_id: row.opted_in for row in destinations} == {
+            "s": reminders_enabled,
+            "legacy-telegram": False,
+        }
 
 
 @pytest.mark.asyncio
