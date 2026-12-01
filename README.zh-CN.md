@@ -31,6 +31,8 @@ Mini App 的地址是 [pantry-manager-production.up.railway.app](https://pantry-
 
 ## 工作原理
 
+参阅[架构概览](docs/architecture.zh-CN.md)，了解聊天命令、Telegram Mini App、AI 服务商和数据存储如何配合。
+
 1. **拍小票加食材。** 把购物小票拍下来发给机器人，记得拍到顶部的店名或标志。
    机器人会分开识别商店和食材，估算食材能放多久，再把小票和食材存到 SQLite。
 2. **每天收到提醒。** 到了你选好的时间，机器人会告诉你哪些食材已经过期，哪些会在 7 天内过期。
@@ -91,7 +93,7 @@ Compose 默认只给一个人用，并设置 `HOSTED_FEATURES_ENABLED=false`、
 ### 行为说明
 
 - `/correct <id> <自由文本>` 和 `/add <自由文本>` 使用配置的文本模型解析输入，并返回差异消息。点击**应用**提交，或点击**取消**放弃。提案在 10 分钟后失效。
-- `/llm [anthropic|openai|gemini|deepseek]` 显示或修改每位用户的 LLM 提供商。DeepSeek 仍无法读取小票照片，因此图像请求会自动回退到有此能力的提供商，但 DeepSeek 已支持原生网络搜索。
+- `/llm [anthropic|openai|gemini|deepseek]` 显示或修改每位用户的 LLM 提供商。DeepSeek 支持文字和搜索。小票照片独立使用 `INGEST_PROVIDER` 选定的服务商。
 - 对食品库条目的任何修改（标记为已食用、已丢弃、已移除、延后提醒、已修正，或移至冷藏/冷冻）都会在同一事务中使该条目的待处理修正失效。
 - `/stats` 报告过去 30 天的收据准确率、修正次数、浪费情况、预计节省金额、烹饪执行情况和 LLM 成本。
 - `/lang [en|zh|fr|es]` 设置语言；每位家庭成员都可以单独选择。底层数据始终以英语保存，并在渲染消息时翻译。
@@ -196,7 +198,7 @@ GitHub Actions 独立运行 CI 检查。
 | `INGEST_PROVIDER` | 否 | 第一个已配置的提供商 | 固定用于收据导入的图像提供商，不受 `/llm` 影响；自动优先级为 Gemini、OpenAI、Anthropic |
 | `OPERATOR_TELEGRAM_IDS` | 否 | `ALLOWED_TELEGRAM_USER_ID` | 以逗号分隔的运营者 Telegram ID |
 | `OPERATOR_BOT_TOKEN` | 否 | — | 可选的独立运营机器人令牌 |
-| `LLM_PROVIDER` | 否 | `anthropic` | 默认提供商：`anthropic`、`openai`、`gemini` 或 `deepseek`。每位用户可以通过 `/llm` 覆盖。`deepseek` 仅支持文本，因此还必须配置至少一个支持图像的提供商密钥 |
+| `LLM_PROVIDER` | 否 | `anthropic` | 默认提供商：`anthropic`、`openai`、`gemini` 或 `deepseek`。每位用户可以通过 `/llm` 覆盖。DeepSeek 支持文字和搜索。小票照片需要配置支持图像的服务商 |
 | `ANTHROPIC_API_KEY` | 使用 Anthropic 时 | — | Anthropic API 密钥 |
 | `ANTHROPIC_MODEL` | 否 | `claude-sonnet-5-5` | 用于解析收据的 Claude 模型 |
 | `ANTHROPIC_TEXT_MODEL` | 否 | `claude-haiku-5-5` | 用于 `/correct` 和 `/add` 提案的 Claude 模型 |

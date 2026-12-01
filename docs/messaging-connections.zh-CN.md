@@ -1,5 +1,9 @@
 # 部署级消息连接
 
+[English](messaging-connections.md) | [简体中文](messaging-connections.zh-CN.md)
+
+[架构概览](architecture.zh-CN.md)
+
 如果你负责运行 Pantry Manager，可以到 `/admin/connections` 连接 Telegram、Slack 或 WhatsApp。
 机器人密钥由你填写一次，家人就可以用这个连接。每个人要通过邀请加入家庭，或把已有账号关联过来。
 家庭角色、访问权限、使用额度和语言设置都跟着各自的账号。

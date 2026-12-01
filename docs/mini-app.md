@@ -2,6 +2,12 @@
 
 [English](mini-app.md) | [简体中文](mini-app.zh-CN.md)
 
+| Home | Plans | Account |
+| --- | --- | --- |
+| ![Home shortcuts and pantry status](ui-concepts/mini-app-home.png) | ![Plans and quota top-ups](ui-concepts/mini-app-plans.png) | ![Account settings](ui-concepts/mini-app-account.png) |
+
+These screenshots show the Mini App with sample data and hosted features enabled.
+
 1. Open the Pantry Manager bot in Telegram. Tap **Open app** in the bot menu.
 2. On **Home**, tap **Pantry**, **Scan a receipt**, **Find recipes**, or
    **Shopping list** to go straight to that task. Tap your picture for
@@ -63,7 +69,9 @@ rejects concurrent submissions, and deduplicates request IDs within the workspac
 Buttons reference server-owned cards and revisions. The browser cannot supply a
 callback payload, another user's identity, or a correction reply marker. Changing
 households clears old cards. Authentication and domain authorization are checked
-again for subsequent requests and handler execution.
+again for subsequent requests and handler execution. A deferred recipe job also
+checks that the original household membership is still valid before starting
+and before showing its result. [Architecture overview](architecture.md)
 
 Food, plans, settings, and billing state remain in SQLite. Presentation cards and
 jobs are process-local: cards expire after an hour without workspace requests,

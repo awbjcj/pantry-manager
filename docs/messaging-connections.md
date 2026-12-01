@@ -1,5 +1,9 @@
 # Shared messaging connections
 
+[English](messaging-connections.md) | [简体中文](messaging-connections.zh-CN.md)
+
+[Architecture overview](architecture.md)
+
 If you run Pantry Manager, open `/admin/connections` to add Telegram, Slack,
 or WhatsApp. You enter the bot keys once for everyone who uses that connection.
 Each person still joins through an invitation or links an existing account.

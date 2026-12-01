@@ -37,6 +37,9 @@ Open it from the bot menu so Telegram can confirm who you are.
 
 ## How it works
 
+See the [architecture overview](docs/architecture.md) for how chat commands,
+the Telegram Mini App, AI providers, and storage fit together.
+
 1. **Add food from a photo.** Send a photo of a grocery receipt. Include the
    store name or logo at the top. The bot reads the store and food names
    separately, guesses how long each food will keep, and saves the receipt and
@@ -125,8 +128,8 @@ HTTPS for the Mini App, see [local setup](docs/local-setup.md).
   with `/add <free text>`. Check what it understood. Tap **Apply** to save it
   or **Cancel** to close it. You have 10 minutes to decide.
 - Use `/llm [anthropic|openai|gemini|deepseek]` to see or change your AI
-  service. DeepSeek can search the web. When you send a photo, the bot switches
-  to a service that can read it.
+  service for supported tasks. DeepSeek can search the web. Receipt photos
+  use the image-capable provider set by `INGEST_PROVIDER`.
 - If you update a food while a fix is waiting, the old proposed fix expires.
   This includes moving the food, changing its reminder, or marking it eaten,
   thrown out, or removed.
@@ -265,7 +268,7 @@ inventing those facts. The new history starts after migration `0023_pantry_outco
 | `INGEST_PROVIDER`          | No                   | first configured            | Image-capable provider pinned for receipt ingest, independent of `/llm`; automatic preference is Gemini, then OpenAI, then Anthropic                                                        |
 | `OPERATOR_TELEGRAM_IDS`    | No                   | `ALLOWED_TELEGRAM_USER_ID`  | Comma-separated IDs allowed to use the private operator bot; admin authority is deployment-controlled, not a customer role                                                                 |
 | `OPERATOR_BOT_TOKEN`       | No                   | —                           | Token for the optional, separate operator bot                                                                                                                                                |
-| `LLM_PROVIDER`             | No                   | `anthropic`                 | Default provider: `anthropic`, `openai`, `gemini`, or `deepseek`. Each user can override with `/llm`. `deepseek` is text-only, so at least one image-capable provider's key must also be set |
+| `LLM_PROVIDER`             | No                   | `anthropic`                 | Default provider: `anthropic`, `openai`, `gemini`, or `deepseek`. Each user can override with `/llm`. DeepSeek handles text and search. Configure an image-capable provider for receipt photos |
 | `ANTHROPIC_API_KEY`        | When using anthropic | —                           | Anthropic API key                                                                                                                                                                            |
 | `ANTHROPIC_MODEL`          | No                   | `claude-sonnet-5-5`         | Claude model to use for receipt parsing                                                                                                                                                      |
 | `ANTHROPIC_TEXT_MODEL`     | No                   | `claude-haiku-5-5`         | Claude model to use for `/correct` and `/add` proposals                                                                                                                                      |

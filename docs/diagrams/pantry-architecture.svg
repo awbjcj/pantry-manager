@@ -1,0 +1,68 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<svg viewBox="0 0 960 600" xmlns="http://www.w3.org/2000/svg" role="img" aria-labelledby="pantry-architecture-title pantry-architecture-desc" id="pantry-architecture-root">
+        <title id="pantry-architecture-title">Pantry Manager architecture</title>
+        <desc id="pantry-architecture-desc">Chats and the Telegram Mini App use shared pantry workflows, with optional AI calls and persistent household data.</desc>
+        <defs>
+      <style>#pantry-architecture-root { color: #17382d; }
+      #pantry-architecture-root .diagram-container { width: 100%; overflow-x: auto; }
+      #pantry-architecture-root text { font-family: system-ui, "Microsoft YaHei", "Noto Sans CJK SC", sans-serif; fill: #17382d; }
+      #pantry-architecture-root .title { font-size: 32px; font-weight: 650; }
+      #pantry-architecture-root .node-name { font-size: 16px; font-weight: 650; }
+      #pantry-architecture-root .node-detail, #pantry-architecture-root .footer-note { font-size: 12px; fill: #34544a; }
+      #pantry-architecture-root .type { font-size: 9px; font-weight: 650; letter-spacing: 0.08em; fill: #34544a; }
+      #pantry-architecture-root .edge { font-size: 11px; font-weight: 600; fill: #34544a; }
+      @media print {
+#pantry-architecture-root .diagram-container { overflow-x: visible; }
+}</style>
+          <marker id="pantry-architecture-arrow" markerWidth="8" markerHeight="6" refX="8" refY="3" orient="auto">
+            <polygon points="0,0 8,3 0,6" fill="#60736c"/>
+          </marker>
+        </defs>
+        <rect width="960" height="600" fill="#f6f4ed"/>
+        <text x="32" y="60" class="title">Pantry Manager architecture</text>
+        <line x1="32" y1="80" x2="928" y2="80" stroke="#d9dfd8"/>
+        <line x1="256" y1="300" x2="370" y2="300" stroke="#60736c" stroke-width="1.5" marker-end="url(#pantry-architecture-arrow)"/>
+        <rect x="280" y="276" width="66" height="17" rx="2" fill="#f6f4ed"/>
+        <text x="313" y="288" text-anchor="middle" class="edge">COMMANDS</text>
+        <line x1="480" y1="180" x2="480" y2="264" stroke="#60736c" stroke-width="1.5" marker-end="url(#pantry-architecture-arrow)"/>
+        <rect x="492" y="210" width="58.75" height="17" rx="2" fill="#f6f4ed"/>
+        <text x="521.375" y="222" text-anchor="middle" class="edge">ACTIONS</text>
+        <line x1="590" y1="300" x2="704" y2="300" stroke="#60736c" stroke-width="1.5" marker-end="url(#pantry-architecture-arrow)"/>
+        <rect x="614" y="276" width="66" height="17" rx="2" fill="#f6f4ed"/>
+        <text x="647" y="288" text-anchor="middle" class="edge">AI CALLS</text>
+        <line x1="480" y1="336" x2="480" y2="420" stroke="#60736c" stroke-width="1.5" marker-end="url(#pantry-architecture-arrow)"/>
+        <rect x="492" y="366" width="87.75" height="17" rx="2" fill="#f6f4ed"/>
+        <text x="535.875" y="378" text-anchor="middle" class="edge">SAVE / LOAD</text>
+        <g class="node" data-node-id="chat">
+          <rect x="40" y="264" width="216" height="72" rx="6" fill="#fffdf8" stroke="#60736c" stroke-width="1.25"/>
+          <text x="52" y="280" class="type">INPUT</text>
+          <text x="52" y="303" class="node-name">Messaging</text>
+          <text x="52" y="322" class="node-detail">Telegram · Slack · WhatsApp</text>
+        </g>
+        <g class="node" data-node-id="mini">
+          <rect x="370" y="108" width="220" height="72" rx="6" fill="#fffdf8" stroke="#60736c" stroke-width="1.25"/>
+          <text x="382" y="124" class="type">WEB</text>
+          <text x="382" y="147" class="node-name">Telegram Mini App</text>
+          <text x="382" y="166" class="node-detail">Signed session · workspace jobs</text>
+        </g>
+        <g class="node" data-node-id="workflows">
+          <rect x="370" y="264" width="220" height="72" rx="6" fill="#e9f1e7" stroke="#1f6038" stroke-width="2"/>
+          <text x="382" y="280" class="type">SERVICE</text>
+          <text x="382" y="303" class="node-name">Pantry workflows</text>
+          <text x="382" y="322" class="node-detail">Household access · limits · actions</text>
+        </g>
+        <g class="node" data-node-id="ai">
+          <rect x="704" y="264" width="216" height="72" rx="6" fill="#fffdf8" stroke="#60736c" stroke-width="1.25"/>
+          <text x="716" y="280" class="type">EXTERNAL</text>
+          <text x="716" y="303" class="node-name">AI endpoints</text>
+          <text x="716" y="322" class="node-detail">Direct or via Sub2API</text>
+        </g>
+        <g class="node" data-node-id="db">
+          <rect x="370" y="420" width="220" height="72" rx="6" fill="#fffdf8" stroke="#60736c" stroke-width="1.25"/>
+          <text x="382" y="436" class="type">STORE</text>
+          <text x="382" y="459" class="node-name">SQLite</text>
+          <text x="382" y="478" class="node-detail">Pantry · accounts · delivery queue</text>
+        </g>
+        <line x1="32" y1="536" x2="928" y2="536" stroke="#d9dfd8"/>
+        <text x="32" y="560" class="footer-note">One application process handles bot and Mini App requests, with SQLite for data that survives restarts.</text>
+      </svg>

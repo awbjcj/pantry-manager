@@ -1,0 +1,213 @@
+{
+  "schema_version": 1,
+  "diagram_type": "architecture",
+  "meta": {
+    "title": "Pantry Manager 架构",
+    "output": "docs/diagrams/pantry-architecture.zh-CN.interactive.html",
+    "quality_profile": "showcase",
+    "repository": {
+      "url": "https://github.com/awbjcj/pantry-manager.git",
+      "revision": "d82aedd752e8f1768a656b015e1c0fbbadf709f1"
+    }
+  },
+  "components": [
+    {
+      "id": "chat",
+      "type": "external",
+      "label": "聊天",
+      "sublabel": "Telegram · Slack · WhatsApp",
+      "pos": [
+        40,
+        208
+      ],
+      "size": [
+        216,
+        72
+      ],
+      "sources": [
+        {
+          "path": "bin/run.py",
+          "line": 551,
+          "end_line": 558
+        },
+        {
+          "path": "app/messaging/runtime.py",
+          "line": 882,
+          "end_line": 918
+        },
+        {
+          "path": "bin/run.py",
+          "line": 724,
+          "end_line": 736
+        }
+      ]
+    },
+    {
+      "id": "mini",
+      "type": "frontend",
+      "label": "Telegram Mini App",
+      "sublabel": "签名身份 · 工作区任务",
+      "pos": [
+        370,
+        52
+      ],
+      "size": [
+        220,
+        72
+      ],
+      "sources": [
+        {
+          "path": "app/webapp.py",
+          "line": 147,
+          "end_line": 191
+        },
+        {
+          "path": "app/webapp.py",
+          "line": 442,
+          "end_line": 449
+        },
+        {
+          "path": "app/miniapp_workspace.py",
+          "line": 344,
+          "end_line": 359
+        }
+      ]
+    },
+    {
+      "id": "workflows",
+      "type": "backend",
+      "label": "食材管理流程",
+      "sublabel": "家庭权限 · 用量限制 · 操作",
+      "pos": [
+        370,
+        208
+      ],
+      "size": [
+        220,
+        72
+      ],
+      "sources": [
+        {
+          "path": "app/miniapp_workspace.py",
+          "line": 419,
+          "end_line": 452
+        },
+        {
+          "path": "app/handlers/cook.py",
+          "line": 204,
+          "end_line": 261
+        },
+        {
+          "path": "app/ingest_service.py",
+          "line": 113,
+          "end_line": 151
+        }
+      ]
+    },
+    {
+      "id": "ai",
+      "type": "cloud",
+      "label": "AI 接口",
+      "sublabel": "直连或经 Sub2API",
+      "pos": [
+        704,
+        208
+      ],
+      "size": [
+        216,
+        72
+      ],
+      "sources": [
+        {
+          "path": "app/settings.py",
+          "line": 190,
+          "end_line": 225
+        },
+        {
+          "path": "app/providers.py",
+          "line": 39,
+          "end_line": 49
+        },
+        {
+          "path": "app/client_set.py",
+          "line": 107,
+          "end_line": 138
+        }
+      ]
+    },
+    {
+      "id": "db",
+      "type": "database",
+      "label": "SQLite",
+      "sublabel": "食材 · 账户 · 消息发送队列",
+      "pos": [
+        370,
+        364
+      ],
+      "size": [
+        220,
+        72
+      ],
+      "sources": [
+        {
+          "path": "app/db.py",
+          "line": 7,
+          "end_line": 28
+        },
+        {
+          "path": "app/models.py",
+          "line": 131,
+          "end_line": 172
+        },
+        {
+          "path": "app/models.py",
+          "line": 446,
+          "end_line": 484
+        }
+      ]
+    }
+  ],
+  "connections": [
+    {
+      "id": "chat-to-workflows",
+      "from": "chat",
+      "to": "workflows",
+      "label": "命令",
+      "variant": "emphasis"
+    },
+    {
+      "id": "mini-to-workflows",
+      "from": "mini",
+      "to": "workflows",
+      "label": "操作"
+    },
+    {
+      "id": "workflows-to-ai",
+      "from": "workflows",
+      "to": "ai",
+      "label": "AI 调用"
+    },
+    {
+      "id": "workflows-to-db",
+      "from": "workflows",
+      "to": "db",
+      "label": "读写数据"
+    }
+  ],
+  "cards": [
+    {
+      "dot": "emerald",
+      "title": "消息渠道",
+      "items": [
+        "环境变量配置的 Telegram 机器人使用轮询。共享连接接收平台回调，并通过发送队列投递消息。"
+      ]
+    },
+    {
+      "dot": "slate",
+      "title": "工作区生命周期",
+      "items": [
+        "Mini App 在进程内存中保存任务和结果卡片。SQLite 保存食材、计划和账户数据。"
+      ]
+    }
+  ]
+}

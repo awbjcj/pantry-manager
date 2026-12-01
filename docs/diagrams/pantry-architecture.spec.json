@@ -1,0 +1,213 @@
+{
+  "schema_version": 1,
+  "diagram_type": "architecture",
+  "meta": {
+    "title": "Pantry Manager architecture",
+    "output": "docs/diagrams/pantry-architecture.interactive.html",
+    "quality_profile": "showcase",
+    "repository": {
+      "url": "https://github.com/awbjcj/pantry-manager.git",
+      "revision": "d82aedd752e8f1768a656b015e1c0fbbadf709f1"
+    }
+  },
+  "components": [
+    {
+      "id": "chat",
+      "type": "external",
+      "label": "Messaging",
+      "sublabel": "Telegram · Slack · WhatsApp",
+      "pos": [
+        40,
+        208
+      ],
+      "size": [
+        216,
+        72
+      ],
+      "sources": [
+        {
+          "path": "bin/run.py",
+          "line": 551,
+          "end_line": 558
+        },
+        {
+          "path": "app/messaging/runtime.py",
+          "line": 882,
+          "end_line": 918
+        },
+        {
+          "path": "bin/run.py",
+          "line": 724,
+          "end_line": 736
+        }
+      ]
+    },
+    {
+      "id": "mini",
+      "type": "frontend",
+      "label": "Telegram Mini App",
+      "sublabel": "Signed session · workspace jobs",
+      "pos": [
+        370,
+        52
+      ],
+      "size": [
+        220,
+        72
+      ],
+      "sources": [
+        {
+          "path": "app/webapp.py",
+          "line": 147,
+          "end_line": 191
+        },
+        {
+          "path": "app/webapp.py",
+          "line": 442,
+          "end_line": 449
+        },
+        {
+          "path": "app/miniapp_workspace.py",
+          "line": 344,
+          "end_line": 359
+        }
+      ]
+    },
+    {
+      "id": "workflows",
+      "type": "backend",
+      "label": "Pantry workflows",
+      "sublabel": "Household access · limits · actions",
+      "pos": [
+        370,
+        208
+      ],
+      "size": [
+        220,
+        72
+      ],
+      "sources": [
+        {
+          "path": "app/miniapp_workspace.py",
+          "line": 419,
+          "end_line": 452
+        },
+        {
+          "path": "app/handlers/cook.py",
+          "line": 204,
+          "end_line": 261
+        },
+        {
+          "path": "app/ingest_service.py",
+          "line": 113,
+          "end_line": 151
+        }
+      ]
+    },
+    {
+      "id": "ai",
+      "type": "cloud",
+      "label": "AI endpoints",
+      "sublabel": "Direct or via Sub2API",
+      "pos": [
+        704,
+        208
+      ],
+      "size": [
+        216,
+        72
+      ],
+      "sources": [
+        {
+          "path": "app/settings.py",
+          "line": 190,
+          "end_line": 225
+        },
+        {
+          "path": "app/providers.py",
+          "line": 39,
+          "end_line": 49
+        },
+        {
+          "path": "app/client_set.py",
+          "line": 107,
+          "end_line": 138
+        }
+      ]
+    },
+    {
+      "id": "db",
+      "type": "database",
+      "label": "SQLite",
+      "sublabel": "Pantry · accounts · delivery queue",
+      "pos": [
+        370,
+        364
+      ],
+      "size": [
+        220,
+        72
+      ],
+      "sources": [
+        {
+          "path": "app/db.py",
+          "line": 7,
+          "end_line": 28
+        },
+        {
+          "path": "app/models.py",
+          "line": 131,
+          "end_line": 172
+        },
+        {
+          "path": "app/models.py",
+          "line": 446,
+          "end_line": 484
+        }
+      ]
+    }
+  ],
+  "connections": [
+    {
+      "id": "chat-to-workflows",
+      "from": "chat",
+      "to": "workflows",
+      "label": "Commands",
+      "variant": "emphasis"
+    },
+    {
+      "id": "mini-to-workflows",
+      "from": "mini",
+      "to": "workflows",
+      "label": "Actions"
+    },
+    {
+      "id": "workflows-to-ai",
+      "from": "workflows",
+      "to": "ai",
+      "label": "AI calls"
+    },
+    {
+      "id": "workflows-to-db",
+      "from": "workflows",
+      "to": "db",
+      "label": "Save / load"
+    }
+  ],
+  "cards": [
+    {
+      "dot": "emerald",
+      "title": "Messaging",
+      "items": [
+        "The environment Telegram bot polls. Configured shared connections receive events through callbacks and deliver through the outbox."
+      ]
+    },
+    {
+      "dot": "slate",
+      "title": "Workspace lifetime",
+      "items": [
+        "The Mini App keeps jobs and result cards in memory. SQLite stores the underlying food, plan, and account state."
+      ]
+    }
+  ]
+}
