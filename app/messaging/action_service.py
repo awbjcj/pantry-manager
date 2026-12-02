@@ -23,12 +23,12 @@ def present(
 ) -> ChatMessage:
     buttons = []
     if isinstance(actions, Keyboard):
-        for row in actions.rows:
+        for index, row in enumerate(actions.rows):
             for button in row:
                 if button.url:
                     # Non-HTTPS deep links remain specific to the Telegram integration.
                     if button.url.startswith("https://"):
-                        buttons.append(LinkButton(label=button.text, url=button.url))
+                        buttons.append(LinkButton(label=button.text, url=button.url, row=index))
                 elif button.callback_data:
                     token = secrets.token_urlsafe(24)
                     session.add(
@@ -44,7 +44,7 @@ def present(
                             expires_at=utc_naive(now) + timedelta(days=7),
                         )
                     )
-                    buttons.append(ActionButton(label=button.text, token=token))
+                    buttons.append(ActionButton(label=button.text, token=token, row=index))
     return ChatMessage(text=text or " ", buttons=tuple(buttons), language=user.lang)
 
 

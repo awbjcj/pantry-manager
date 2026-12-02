@@ -240,8 +240,34 @@ test('payment availability disables purchases while an existing Family plan can 
   await expect(page.getByRole('button', { name: '+50 receipts' })).toBeDisabled()
   await page.getByRole('button', { name: 'Manage plan' }).click()
   await expect(page.getByRole('dialog')).toBeVisible()
+  await expect(page.getByRole('dialog').getByRole('button', { name: 'Close' })).toBeFocused()
   await page.keyboard.press('Escape')
   await expect(page.getByRole('dialog')).not.toBeVisible()
+  await expect(page.getByRole('button', { name: 'Manage plan' })).toBeFocused()
+})
+
+test('a failed account load can be retried and navigation announces the next heading', async ({ page }) => {
+  await mockKitchen(page)
+  let offline = true
+  await page.route('**/api/account', route => offline ? route.fulfill({ status: 503, json: {} }) : route.fallback())
+  await page.reload()
+  await expect(page.getByRole('heading', { name: 'Your account did not load. Try again.' })).toBeVisible()
+  offline = false
+  await page.getByRole('button', { name: 'Refresh' }).click()
+  const kitchen = page.getByRole('navigation').getByRole('button', { name: 'Kitchen' })
+  await kitchen.focus()
+  await page.keyboard.press('Enter')
+  await expect(page.getByRole('heading', { name: 'Kitchen', exact: true })).toBeFocused()
+})
+
+test('checkout outside Telegram explains how to pay and keeps the actual plan', async ({ page }) => {
+  await mockKitchen(page)
+  await page.getByRole('navigation').getByRole('button', { name: 'Plans', exact: true }).click()
+  const upgrade = page.getByRole('button', { name: 'Get Family plan' })
+  await upgrade.click()
+  await expect(page.getByRole('alert')).toContainText('Open this mini app in Telegram')
+  await expect(upgrade).toBeEnabled()
+  await expect(page.locator('.plan-option').first()).toContainText('Current plan')
 })
 
 test('local mode hides hosted features and member mode hides owner actions', async ({ page }) => {

@@ -36,19 +36,16 @@ class TelegramAdapter:
             if isinstance(request.content, DigestNotice)
             else request.content
         )
-        buttons = [
-            InlineKeyboardButton(text=b.label, callback_data="mp:" + b.token)
-            if isinstance(b, ActionButton)
-            else InlineKeyboardButton(text=b.label, url=b.url)
-            for b in message.buttons
+        rows = [
+            [
+                InlineKeyboardButton(text=b.label, callback_data="mp:" + b.token)
+                if isinstance(b, ActionButton)
+                else InlineKeyboardButton(text=b.label, url=b.url)
+                for b in row
+            ]
+            for row in message.button_rows(columns=8, legacy_columns=2)
         ]
-        keyboard = (
-            InlineKeyboardMarkup(
-                inline_keyboard=[buttons[i : i + 2] for i in range(0, len(buttons), 2)]
-            )
-            if buttons
-            else None
-        )
+        keyboard = InlineKeyboardMarkup(inline_keyboard=rows) if rows else None
         chunks = [message.text[i : i + 3000] for i in range(0, len(message.text), 3000)]
         refs = []
         try:

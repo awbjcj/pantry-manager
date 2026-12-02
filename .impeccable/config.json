@@ -11,6 +11,15 @@
         ],
         "createdAt": "2026-10-29T15:25:39.000Z",
         "reason": "Agent: Inter is unchanged in HEAD:web/src/styles.css:2; preserve the established typography during the requested multilingual layout and rendering refactor."
+      },
+      {
+        "rule": "cream-palette",
+        "value": "*",
+        "files": [
+          "app/connection_admin.html"
+        ],
+        "createdAt": "2026-12-02T15:12:01.940Z",
+        "reason": "Agent: the owner console intentionally shares the exact light background and surface colors from web/src/styles.css so it reads as the same Pantry Manager app."
       }
     ]
   }

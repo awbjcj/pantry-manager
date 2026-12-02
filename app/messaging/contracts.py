@@ -8,6 +8,7 @@ from __future__ import annotations
 
 from datetime import datetime
 from enum import StrEnum
+from itertools import groupby
 from typing import Annotated, Literal, Protocol
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
@@ -100,15 +101,18 @@ class IncomingEvent(Value):
         return self
 
 
-class ActionButton(Value):
-    kind: Literal["action"] = "action"
+class ChatButton(Value):
     label: str = Field(min_length=1, max_length=200)
+    row: int | None = Field(default=None, ge=0)
+
+
+class ActionButton(ChatButton):
+    kind: Literal["action"] = "action"
     token: str = Field(min_length=1, max_length=128)
 
 
-class LinkButton(Value):
+class LinkButton(ChatButton):
     kind: Literal["link"] = "link"
-    label: str = Field(min_length=1, max_length=200)
     url: str = Field(pattern=r"^https://", max_length=2048)
 
 
@@ -119,6 +123,15 @@ class ChatMessage(Value):
     buttons: tuple[
         Annotated[ActionButton | LinkButton, Field(discriminator="kind")], ...
     ] = ()
+
+    def button_rows(self, *, columns: int, legacy_columns: int):
+        """Retain authored rows, including the layout of older queued messages."""
+        rows = []
+        for row, buttons in groupby(self.buttons, key=lambda button: button.row):
+            group = list(buttons)
+            width = legacy_columns if row is None else columns
+            rows.extend(group[i : i + width] for i in range(0, len(group), width))
+        return rows
 
 
 class DigestNotice(Value):

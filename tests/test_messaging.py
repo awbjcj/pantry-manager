@@ -6,6 +6,7 @@ import json
 from base64 import urlsafe_b64encode
 from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
+from unittest.mock import AsyncMock
 
 import httpx
 import pytest
@@ -17,6 +18,7 @@ from sqlmodel import Session, col, create_engine, select
 from app.client_set import EMPTY_CLIENTS
 from app.connection_admin import register_connection_routes
 from app.messaging.adapters.slack import SlackAdapter
+from app.messaging.adapters.telegram import TelegramAdapter
 from app.messaging.adapters.whatsapp import WhatsAppAdapter
 from app.messaging.connection_service import SecretStore
 from app.messaging.contracts import (
@@ -279,6 +281,10 @@ async def test_native_slack_pantry_and_actions_use_shared_application(state):
         assert isinstance(request.content, ChatMessage)
         assert "Apple" in request.content.text or "apple" in request.content.text
         assert request.content.buttons
+        assert any(
+            len(row) == 1 and "apple" in row[0].label.lower()
+            for row in request.content.button_rows(columns=5, legacy_columns=5)
+        )
         button = request.content.buttons[0]
         assert isinstance(button, ActionButton)
         token = button.token
@@ -421,6 +427,44 @@ async def test_whatsapp_window_optin_templates_and_accepted_reference():
         )
         await adapter.deliver(request)
         assert calls[-1]["type"] == "text"
+
+
+@pytest.mark.asyncio
+async def test_provider_keyboards_keep_foods_on_separate_rows_and_retain_long_labels():
+    labels = ["By store", "By date", "Family pack organic rolled oats with raisins", "Peaches"]
+    buttons = tuple(
+        ActionButton(label=label, token=f"action-{i}", row=row)
+        for i, (label, row) in enumerate(zip(labels, [0, 0, 1, 2], strict=True))
+    )
+    message = ChatMessage(text="Pantry", buttons=buttons)
+    request = DeliveryRequest(delivery_key="layout", conversation=event().conversation, content=message)
+    connection = request.conversation.connection_id
+    bot = AsyncMock()
+    bot.send_message.return_value = SimpleNamespace(message_id=1)
+    await TelegramAdapter(connection_id=connection, bot=bot).deliver(request)
+    keyboard = bot.send_message.call_args.kwargs["reply_markup"].inline_keyboard
+    expected = [labels[:2], [labels[2]], [labels[3]]]
+    assert [[b.text for b in row] for row in keyboard] == expected
+    legacy = ChatMessage.model_validate({
+        "text": "queued", "buttons": [b.model_dump(exclude={"row"}) for b in buttons]
+    })
+    assert [len(row) for row in legacy.button_rows(columns=8, legacy_columns=2)] == [2, 2]
+
+    payloads = []
+    def respond(request):
+        payloads.append(json.loads(request.content))
+        return httpx.Response(200, json={"ok": True, "ts": "1.2", "messages": [{"id": "wamid.1"}]})
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(respond)) as http:
+        await SlackAdapter(connection_id=connection, token="test", http=http).deliver(request)
+        assert [[b["text"]["text"] for b in block["elements"]] for block in payloads[0]["blocks"][1:]] == expected
+        await WhatsAppAdapter(
+            connection_id=connection, token="test", config={"apiVersion": "v25.0", "phoneNumberId": "123"},
+            http=http, now=NOW, last_customer_message_at=NOW, opted_in=True,
+        ).deliver(request)
+    rows = payloads[-1]["interactive"]["action"]["sections"][0]["rows"]
+    assert rows[2]["title"] + " " + rows[2]["description"] == labels[2]
+    assert [row["id"] for row in rows] == [button.token for button in buttons]
 
 
 @pytest.mark.asyncio

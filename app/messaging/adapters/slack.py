@@ -75,23 +75,24 @@ class SlackAdapter:
                 {"type": "section", "text": {"type": "plain_text", "text": chunk}}
             ]
             if index == len(chunks) - 1:
-                buttons = []
-                for button in message.buttons:
-                    element = {
-                        "type": "button",
-                        "text": {"type": "plain_text", "text": button.label[:75]},
-                    }
-                    if isinstance(button, ActionButton):
-                        element.update(
-                            action_id=f"food_{len(buttons)}", value=button.token
-                        )
-                    else:
-                        element["url"] = button.url
-                    buttons.append(element)
-                blocks.extend(
-                    {"type": "actions", "elements": buttons[i : i + 5]}
-                    for i in range(0, len(buttons), 5)
-                )
+                rows = message.button_rows(columns=5, legacy_columns=5)
+                if len(rows) > 49:
+                    # Leave one of Slack's 50 blocks for the message text.
+                    buttons = message.buttons
+                    rows = [list(buttons[i : i + 5]) for i in range(0, len(buttons), 5)]
+                for row_index, row in enumerate(rows):
+                    elements = []
+                    for index_in_row, button in enumerate(row):
+                        element = {
+                            "type": "button",
+                            "text": {"type": "plain_text", "text": button.label[:75]},
+                        }
+                        if isinstance(button, ActionButton):
+                            element.update(action_id=f"food_{row_index}_{index_in_row}", value=button.token)
+                        else:
+                            element["url"] = button.url
+                        elements.append(element)
+                    blocks.append({"type": "actions", "elements": elements})
             payload = {
                 "channel": request.conversation.external_conversation_id,
                 "text": chunk,

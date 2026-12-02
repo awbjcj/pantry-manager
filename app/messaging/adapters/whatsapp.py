@@ -21,6 +21,18 @@ from app.messaging.contracts import (
 from app.pending_service import utc_naive
 
 
+def _list_row(button: ActionButton) -> dict[str, str]:
+    label = button.label
+    row = {"id": button.token, "title": label}
+    if len(label) > 24:
+        # Keep the distinguishing part of a long food name visible below its title.
+        split = label.rfind(" ", 0, 25)
+        split = split if split > 0 else 24
+        detail = label[split:].lstrip()
+        row.update(title=label[:split], description=detail if len(detail) <= 72 else detail[:71] + "…")
+    return row
+
+
 class WhatsAppAdapter:
     def __init__(
         self,
@@ -214,7 +226,7 @@ class WhatsAppAdapter:
                                 "sections": [
                                     {
                                         "rows": [
-                                            {"id": b.token, "title": b.label[:24]}
+                                            _list_row(b)
                                             for b in group
                                         ]
                                     }

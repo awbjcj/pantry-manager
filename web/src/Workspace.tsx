@@ -47,17 +47,17 @@ const groups = [
   { key: 'pantryGroup', hint: 'pantryHint', icon: 'pantry', primary: ['pantry', 'photo', 'add', 'list'] },
   { key: 'mealsGroup', hint: 'mealsHint', icon: 'recipes', primary: ['cook', 'plan_current', 'shopping', 'favorites'] },
   { key: 'householdGroup', hint: 'householdHint', icon: 'household', primary: ['household', 'invite', 'join', 'bind'] },
-  { key: 'settingsGroup', hint: 'settingsHint', icon: 'account', primary: ['text', 'help', 'lang', 'llm', 'start'] },
+  { key: 'settingsGroup', hint: 'settingsHint', icon: 'sliders', primary: ['text', 'help', 'lang', 'llm', 'start'] },
 ] as const
 
 const featureIcons: Partial<Record<WorkspaceKey, IconName>> = {
-  pantry: 'pantry', photo: 'receipt', add: 'pantry', list: 'pantry', correct: 'plan',
-  ate: 'check', toss: 'close', delete: 'close', snooze: 'refresh', stats: 'plan',
+  pantry: 'pantry', photo: 'receipt', add: 'plus', list: 'list', correct: 'edit',
+  ate: 'check', toss: 'close', delete: 'close', snooze: 'clock', stats: 'chart',
   cook: 'recipes', plan_current: 'calendar', plan: 'calendar', calendar: 'calendar',
-  shopping: 'shopping', favorites: 'recipes', history: 'refresh', prefs: 'brain',
+  shopping: 'shopping', favorites: 'bookmark', history: 'clock', prefs: 'sliders',
   household: 'household', invite: 'household', join: 'household', leave: 'arrow', remove: 'close', bind: 'household',
-  tz: 'refresh', lang: 'account', digest_at: 'calendar', llm: 'brain', quota: 'plan',
-  buy: 'sparkle', billing: 'receipt', help: 'recipes', start: 'leaf', text: 'sparkle',
+  tz: 'clock', lang: 'account', digest_at: 'clock', llm: 'brain', quota: 'chart',
+  buy: 'sparkle', billing: 'receipt', help: 'chat', start: 'leaf', text: 'chat',
 }
 
 function errorText(cause: unknown, locale: Locale): string {
@@ -87,6 +87,23 @@ function openLink(url: string) {
   }
 }
 
+function ReceiptPicker({ file, onChange, locale }: { file: File | null; onChange: (file: File | null) => void; locale: Locale }) {
+  const [preview, setPreview] = useState('')
+  useEffect(() => {
+    if (!file || file.size > 10 * 1024 * 1024 || !['image/jpeg', 'image/png'].includes(file.type)) { setPreview(''); return }
+    const url = URL.createObjectURL(file)
+    setPreview(url)
+    return () => URL.revokeObjectURL(url)
+  }, [file])
+  return <label className="receipt-picker">
+    {preview ? <img className="receipt-preview" src={preview} alt="" onError={() => setPreview('')} /> : <span className="icon-disc"><Icon name="receipt" /></span>}
+    <strong>{w(locale, 'choosePhoto')}</strong>
+    <input type="file" accept="image/jpeg,image/png" required aria-label={w(locale, 'choosePhoto')} aria-describedby="receipt-hint" onChange={event => onChange(event.target.files?.[0] ?? null)} />
+    <span className="receipt-name">{file?.name ?? w(locale, 'noPhoto')}</span>
+    <small id="receipt-hint">{w(locale, 'receiptHint')}</small>
+  </label>
+}
+
 function Card({ card, busy, locale, act, reply, setReply, latest = false }: { card: WorkspaceCard; busy: boolean; locale: Locale; act: (body: object) => void; reply: string; setReply: (value: string) => void; latest?: boolean }) {
   function download() {
     if (!card.document) return
@@ -98,8 +115,8 @@ function Card({ card, busy, locale, act, reply, setReply, latest = false }: { ca
     link.click()
     window.setTimeout(() => URL.revokeObjectURL(url), 1000)
   }
-  return <article className="workspace-card">
-    <div className="workspace-card-label"><Icon name={latest ? 'recipes' : 'refresh'} size={16} /><span>{w(locale, latest ? 'latestResult' : 'earlierResults')}</span></div>
+  return <article className={latest ? 'workspace-card latest-result' : 'workspace-card'}>
+    <div className="workspace-card-label"><Icon name={latest ? 'receipt' : 'clock'} size={16} /><span>{w(locale, latest ? 'latestResult' : 'earlierResults')}</span></div>
     <div className="workspace-result-text">{card.text.split(/(https:\/\/[^\s<>]+)/g).map((part, index) => safeUrl(part) ? <a key={index} href={part} target="_blank" rel="noopener noreferrer">{part}</a> : part)}</div>
     {card.buttons.map((row, index) => <div className="workspace-button-row" key={index}>{row.map((button, i) => <button className="button secondary" key={i} type="button" disabled={busy || (!button.action && !safeUrl(button.url ?? ''))} onClick={() => button.action ? act({ kind: 'callback', cardId: card.id, action: button.action }) : openLink(button.url!)}>{button.text}</button>)}</div>)}
     {card.reply && <form onSubmit={event => { event.preventDefault(); act({ kind: 'reply', cardId: card.id, text: reply }) }}><label>{w(locale, 'reply')}<textarea required maxLength={4000} value={reply} onChange={event => setReply(event.target.value)} /></label><button className="button primary" disabled={busy || !reply.trim()}>{w(locale, 'run')}</button></form>}
@@ -115,6 +132,8 @@ export function WorkspaceView({ data, locale, entry, onAccountChanged }: { data:
   const [file, setFile] = useState<File | null>(null)
   const [sending, setSending] = useState(false)
   const [error, setError] = useState<string | null>(null)
+  const [loadError, setLoadError] = useState<string | null>(null)
+  const [refreshing, setRefreshing] = useState(false)
   const [confirmation, setConfirmation] = useState(false)
   const [showMore, setShowMore] = useState(false)
   const [replyDrafts, setReplyDrafts] = useState<Record<number, string>>({})
@@ -164,12 +183,13 @@ export function WorkspaceView({ data, locale, entry, onAccountChanged }: { data:
         const result = await loadWorkspace()
         if (stopped) return
         setState(result)
+        setLoadError(null)
         if (wasBusy.current && !result.busy) accountChanged.current()
         wasBusy.current = result.busy
         if (!result.registered) setSelected(current => current === 'join' ? current : 'start')
       } catch (cause) {
         authenticated = !(cause instanceof ApiError && cause.status === 401)
-        if (!stopped) setError(w(locale, authenticated ? 'error' : 'access'))
+        if (!stopped) setLoadError(errorText(cause, locale))
       } finally {
         if (!stopped && authenticated) timer = setTimeout(poll, 1500)
       }
@@ -222,12 +242,23 @@ export function WorkspaceView({ data, locale, entry, onAccountChanged }: { data:
     }
   }
 
+  async function refreshResults() {
+    setRefreshing(true)
+    try {
+      const result = await loadWorkspace()
+      if (active.current) { setState(result); setLoadError(null); setError(null) }
+    } catch (cause) {
+      if (active.current) setLoadError(errorText(cause, locale))
+    } finally {
+      if (active.current) setRefreshing(false)
+    }
+  }
   const input = feature.input
   function renderCard(card: WorkspaceCard, latest = false) {
     return <Card key={card.id} card={card} locale={locale} busy={busy} latest={latest} act={body => void act(body)} reply={replyDrafts[card.id] ?? ''} setReply={reply => setReplyDrafts(current => ({ ...current, [card.id]: reply }))} />
   }
   return <main className="page workspace-page">
-    <section className="page-heading"><h1>{w(locale, 'kitchen')}</h1><p>{w(locale, registered ? 'subtitle' : 'onboarding')}</p></section>
+    <section className="page-heading"><h1 tabIndex={-1}>{w(locale, 'kitchen')}</h1><p>{w(locale, registered ? 'subtitle' : 'onboarding')}</p></section>
     <div className="workspace-categories" role="group" aria-label={w(locale, 'categories')}>
       {groups.filter(group => available.some(item => item.group === group.key)).map(group =>
         <button key={group.key} type="button" disabled={busy || !state} aria-pressed={feature.group === group.key}
@@ -243,12 +274,12 @@ export function WorkspaceView({ data, locale, entry, onAccountChanged }: { data:
           <div className="workspace-feature-grid">{categoryFeatures.filter(item => primary.includes(item.command)).map(item => <button key={item.command} type="button" disabled={busy || !state} aria-pressed={feature.command === item.command} onClick={() => choose(item.command)}><Icon name={featureIcons[item.command] ?? category.icon} size={20} /><span>{w(locale, item.command)}</span></button>)}</div>
           {extraFeatures.length > 0 && <><button className="disclosure-button" type="button" disabled={busy || !state} aria-expanded={showMore} aria-controls="more-kitchen-actions" onClick={() => setShowMore(current => !current)}><span>{w(locale, showMore ? 'fewerActions' : 'moreActions')}</span><Icon name="arrow" size={18} /></button><div id="more-kitchen-actions" className="workspace-feature-grid secondary-features" hidden={!showMore}>{extraFeatures.map(item => <button key={item.command} type="button" disabled={busy || !state} aria-pressed={feature.command === item.command} onClick={() => choose(item.command)}><Icon name={featureIcons[item.command] ?? category.icon} size={18} /><span>{w(locale, item.command)}</span></button>)}</div></>}
         </div>
-        <div className="workspace-selected"><h3>{w(locale, feature.command)}</h3></div>
+        {(feature.input || feature.command === 'photo') && <div className="workspace-selected"><h3>{w(locale, feature.command)}</h3></div>}
         <form onSubmit={submit} onChange={() => setConfirmation(false)}>
           <fieldset className="workspace-action" disabled={busy || !state}>
             <legend>{w(locale, feature.command)}</legend>
             <div className="workspace-fields" key={feature.command}>
-            {selected === 'photo' && <label className="receipt-picker"><span>{w(locale, 'choosePhoto')}</span><input type="file" accept="image/jpeg,image/png" required aria-describedby="receipt-hint" onChange={event => setFile(event.target.files?.[0] ?? null)} /><span className="receipt-name">{file?.name ?? w(locale, 'noPhoto')}</span><small id="receipt-hint">{w(locale, 'receiptHint')}</small></label>}
+            {selected === 'photo' && <ReceiptPicker file={file} onChange={setFile} locale={locale} />}
             {['item', 'correct', 'snooze', 'member', 'groupId', 'plan', 'hour'].includes(input ?? '') && <label>{w(locale, input === 'member' ? 'member' : input === 'groupId' ? 'groupId' : input === 'plan' ? 'days' : input === 'hour' ? 'digest_at' : 'item')}<input type="number" step="1" min={input === 'groupId' ? undefined : input === 'hour' ? 0 : input === 'plan' ? 3 : 1} max={input === 'hour' ? 23 : input === 'plan' ? 7 : undefined} required value={value} onChange={event => setValue(event.target.value)} /></label>}
             {(input === 'text' || input === 'correct') && <label>{w(locale, selected === 'add' ? 'addHint' : selected === 'prefs' ? 'prefsHint' : 'details')}<textarea maxLength={input === 'correct' ? 3900 : 4000} required={selected !== 'prefs'} value={input === 'correct' ? extra : value} onChange={event => input === 'correct' ? setExtra(event.target.value) : setValue(event.target.value)} /></label>}
             {input === 'snooze' && <label>{w(locale, 'days')}<input type="number" min={1} max={30} step="1" required value={extra} onChange={event => setExtra(event.target.value)} /></label>}
@@ -268,10 +299,11 @@ export function WorkspaceView({ data, locale, entry, onAccountChanged }: { data:
         {cards.length > 0 && <button type="button" className="disclosure-button activity-link" onClick={() => { resultsRef.current?.focus(); resultsRef.current?.scrollIntoView({ block: 'start' }) }}>{w(locale, 'viewActivity')}<Icon name="arrow" size={18} /></button>}
       </section>
       <section ref={resultsRef} tabIndex={-1} className="workspace-results" aria-label={w(locale, 'results')} aria-busy={busy}>
-        <div className="workspace-results-heading"><h2>{w(locale, 'results')}</h2><button className="button secondary compact" type="button" onClick={() => loadWorkspace().then(result => { if (active.current) { setState(result); setError(null) } }).catch(() => { if (active.current) setError(w(locale, 'error')) })}><Icon name="refresh" size={16} />{w(locale, 'refresh')}</button></div>
+        <div className="workspace-results-heading"><h2>{w(locale, 'results')}</h2><button className="button secondary compact" type="button" disabled={refreshing} onClick={() => void refreshResults()}><Icon name="refresh" size={16} />{w(locale, refreshing ? 'working' : 'refresh')}</button></div>
+        {loadError && <p className="workspace-error" role="alert">{loadError}</p>}
         {state?.error && <p className="workspace-error" role="alert">{state.error}</p>}
-        <div role="status">{busy && <p>{w(locale, 'loading')}</p>}{state?.notices.map((notice, index) => <p className="workspace-notice" key={index}>{notice}</p>)}</div>
-        {!cards.length && !busy && <div className="workspace-empty"><span className="icon-disc"><Icon name="recipes" size={24} /></span>{state ? <p>{w(locale, 'empty')}</p> : <strong>{w(locale, 'connecting')}</strong>}</div>}
+        <div role="status">{state?.notices.map((notice, index) => <p className="workspace-notice" key={index}>{notice}</p>)}</div>
+        {!cards.length && !loadError && <div className="workspace-empty"><span className="icon-disc"><Icon name="receipt" size={24} /></span>{busy || !state ? <><strong>{w(locale, busy ? 'working' : 'connecting')}</strong><div className="loading-track" aria-hidden="true" /></> : <p>{w(locale, 'empty')}</p>}</div>}
         {cards[0] && renderCard(cards[0], true)}
         {cards.length > 1 && <details className="workspace-history"><summary>{w(locale, 'earlierResults')} <span className="history-count">{cards.length - 1}</span><Icon name="arrow" size={18} /></summary>{cards.slice(1).map(card => renderCard(card))}</details>}
       </section>

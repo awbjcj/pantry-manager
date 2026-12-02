@@ -1,6 +1,6 @@
 import type { AccountData, WorkspaceState } from './types'
 
-const demoMode = import.meta.env.VITE_DEMO_MODE === 'true'
+export const demoMode = import.meta.env.VITE_DEMO_MODE === 'true'
 
 export const demoAccount: AccountData = {
   user: {
