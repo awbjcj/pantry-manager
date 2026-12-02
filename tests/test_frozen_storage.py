@@ -1,10 +1,8 @@
-import sqlite3
-import subprocess
 from datetime import UTC, date, datetime, timedelta
 from types import SimpleNamespace
 
 import pytest
-from sqlmodel import Session, SQLModel, create_engine
+from sqlmodel import Session
 
 from app.cache import get_cached, put_cached
 from app.commands import parse_callback
@@ -12,7 +10,7 @@ from app.correction_service import CorrectPayload, apply_correct, propose_correc
 from app.frozen_shelf_life import FROZEN_DEFAULT_DAYS, resolve_frozen_days
 from app.ingest_service import ingest_photo
 from app.llm import Category, CorrectionDiff, LLMResult, ParsedItem, ParseResult
-from app.models import Household, PantryItem, User
+from app.models import PantryItem
 from app.pantry_service import correct_item, freeze_item
 from app.refine_service import ShelfLifeSearchResult, refine_receipt_items
 from app.renderer import build_digest_keyboard, render_item_line
@@ -20,22 +18,8 @@ from tests.fakes import FakeLLMClient, FakeSearchClient, FakeTextLLMClient
 
 
 @pytest.fixture
-def session():
-    engine = create_engine("sqlite:///:memory:")
-    SQLModel.metadata.create_all(engine)
-    with Session(engine) as db:
-        hh = Household(created_at=datetime.now(UTC))
-        db.add(hh)
-        db.commit()
-        db.refresh(hh)
-        assert hh.id is not None
-        db.add(User(
-            telegram_id=1,
-            chat_id=1,
-            household_id=hh.id,
-            created_at=datetime.now(UTC),
-        ))
-        db.commit()
+def session(user_engine):
+    with Session(user_engine) as db:
         yield db
 
 
@@ -60,25 +44,6 @@ def test_pantryitem_storage_defaults(session):
     session.refresh(item)
     assert item.storage == "default"
     assert item.stored_on is None
-
-
-def test_migration_unifies_stored_on(tmp_path, monkeypatch):
-    db = tmp_path / "m.db"
-    monkeypatch.setenv("DATABASE_PATH", str(db))
-    result = subprocess.run(
-        ["uv", "run", "alembic", "upgrade", "head"],
-        capture_output=True,
-        text=True,
-        check=False,
-    )
-    assert result.returncode == 0, result.stderr
-    con = sqlite3.connect(str(db))
-    cols = {row[1] for row in con.execute("PRAGMA table_info('pantryitem')").fetchall()}
-    con.close()
-    assert "storage" in cols
-    assert "stored_on" in cols
-    # 0014 unified the frozen-only column into stored_on.
-    assert "frozen_on" not in cols
 
 
 @pytest.mark.asyncio

@@ -5,7 +5,7 @@ from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 from pydantic import ValidationError
-from sqlmodel import Session, SQLModel, create_engine, select
+from sqlmodel import Session, select
 
 from app.cache import get_cached, put_cached, write_user_correction
 from app.db import make_engine, make_session_factory
@@ -15,7 +15,7 @@ from app.ingest_service import (
     ingest_photo,
 )
 from app.llm import AnthropicLLMClient, LLMResult, ParsedItem, ParseResult
-from app.models import CookSession, Household, PantryItem, Receipt, ShelfLifeCache, User
+from app.models import CookSession, PantryItem, Receipt, ShelfLifeCache, User
 from app.normalization import ALIASES, normalize
 from app.pantry_service import (
     ALLOWED_CATEGORIES,
@@ -36,17 +36,8 @@ from tests.fakes import FakeLLMClient
 
 
 @pytest.fixture
-def session():
-    engine = create_engine("sqlite:///:memory:")
-    SQLModel.metadata.create_all(engine)
-    with Session(engine) as db:
-        household = Household(created_at=datetime.now(UTC))
-        db.add(household)
-        db.commit()
-        db.refresh(household)
-        assert household.id is not None
-        db.add(User(telegram_id=1, chat_id=1, household_id=household.id, created_at=datetime.now(UTC)))
-        db.commit()
+def session(user_engine):
+    with Session(user_engine) as db:
         yield db
 
 

@@ -1,11 +1,10 @@
 import sqlite3
 import subprocess
 
+from alembic import command
 
-def test_alembic_upgrade_creates_all_tables(tmp_path, monkeypatch):
-    db = tmp_path / "m.db"
-    monkeypatch.setenv("DATABASE_PATH", str(db))
 
+def test_alembic_upgrade_creates_current_schema(migration_db):
     result = subprocess.run(
         ["uv", "run", "alembic", "upgrade", "head"],
         capture_output=True,
@@ -14,7 +13,7 @@ def test_alembic_upgrade_creates_all_tables(tmp_path, monkeypatch):
     )
     assert result.returncode == 0, result.stderr
 
-    con = sqlite3.connect(str(db))
+    con = sqlite3.connect(migration_db)
     cur = con.cursor()
     tables = {
         row[0]
@@ -30,16 +29,25 @@ def test_alembic_upgrade_creates_all_tables(tmp_path, monkeypatch):
         "shelflifecache",
         "pendingcorrection",
         "groupbinding",
+        "cooksession",
+        "shoppinglist",
+        "savedrecipe",
         "pantrybatch",
     }.issubset(tables)
 
-    user_columns = {
-        row[1]
-        for row in cur.execute("PRAGMA table_info('user')").fetchall()
-    }
+    def columns(table):
+        return {row[1] for row in cur.execute(f"PRAGMA table_info('{table}')")}
+
+    user_columns = columns("user")
     assert "llm_provider" in user_columns
-    receipt_columns = {row[1] for row in cur.execute("PRAGMA table_info('receipt')")}
-    assert "store_name" in receipt_columns
+    assert {"diet", "profile_note"}.isdisjoint(user_columns)
+    assert {"diet", "exclusions_json", "preferred_cuisines_json", "max_cook_minutes",
+            "household_size", "profile_note"} <= columns("household")
+    assert {"feedback", "feedback_at"} <= columns("cooksession")
+    assert "store_name" in columns("receipt")
+    pantry_columns = columns("pantryitem")
+    assert {"storage", "stored_on"} <= pantry_columns
+    assert "frozen_on" not in pantry_columns
 
     group_foreign_keys = {
         (row[3], row[2], row[4])
@@ -81,39 +89,30 @@ def test_alembic_upgrade_creates_all_tables(tmp_path, monkeypatch):
     con.close()
 
 
-def test_store_batch_upgrade_preserves_existing_receipt_and_downgrades(tmp_path, monkeypatch):
-    import sys
-
-    db = tmp_path / "legacy.db"
-    monkeypatch.setenv("DATABASE_PATH", str(db))
-
-    def migrate(direction, revision):
-        result = subprocess.run([sys.executable, "-m", "alembic", direction, revision],
-                                capture_output=True, text=True, check=False)
-        assert result.returncode == 0, result.stderr
-
-    migrate("upgrade", "0021_group_binding")
-    with sqlite3.connect(db) as con:
+def test_store_batch_upgrade_preserves_existing_receipt_and_downgrades(
+    migration_db, migration_config
+):
+    command.upgrade(migration_config, "0021_group_binding")
+    with sqlite3.connect(migration_db) as con:
         con.execute("""INSERT INTO receipt
             (id, household_id, photo_file_id, purchase_date, purchase_date_source, scanned_at)
             VALUES (1, 1, 'old-receipt', '2026-09-22', 'receipt', '2026-09-23 12:00:00')""")
-    migrate("upgrade", "head")
-    with sqlite3.connect(db) as con:
+    command.upgrade(migration_config, "head")
+    with sqlite3.connect(migration_db) as con:
         assert con.execute("SELECT photo_file_id, purchase_date, store_name FROM receipt").fetchone() == (
             "old-receipt", "2026-09-22", None)
         assert con.execute("SELECT count(*) FROM pantrybatch").fetchone() == (0,)
         assert "AUTOINCREMENT" in con.execute(
             "SELECT sql FROM sqlite_master WHERE name='pantrybatch'").fetchone()[0]
-    migrate("downgrade", "0021_group_binding")
-    with sqlite3.connect(db) as con:
+    command.downgrade(migration_config, "0021_group_binding")
+    with sqlite3.connect(migration_db) as con:
         assert con.execute("SELECT photo_file_id, purchase_date FROM receipt").fetchone() == (
             "old-receipt", "2026-09-22")
         assert "store_name" not in {row[1] for row in con.execute("PRAGMA table_info('receipt')")}
-    migrate("upgrade", "head")
+    command.upgrade(migration_config, "head")
 
 
-def test_preference_migration_preserves_undated_history_and_reverses(tmp_path, monkeypatch):
-    import sys
+def test_preference_migration_preserves_undated_history_and_reverses(migration_db, migration_config):
     from datetime import UTC, date, datetime
 
     from sqlalchemy import text
@@ -123,16 +122,8 @@ def test_preference_migration_preserves_undated_history_and_reverses(tmp_path, m
     from app.models import Household, PantryItem, PantryOutcome
     from app.pantry_service import mark_eaten
 
-    db_path = tmp_path / "preferences-migration.db"
-    monkeypatch.setenv("DATABASE_PATH", str(db_path))
-
-    def migrate(direction, revision):
-        result = subprocess.run([sys.executable, "-m", "alembic", direction, revision],
-                                capture_output=True, text=True, check=False)
-        assert result.returncode == 0, result.stderr
-
-    migrate("upgrade", "0022_receipt_store_batch")
-    engine = make_engine(str(db_path))
+    command.upgrade(migration_config, "0022_receipt_store_batch")
+    engine = make_engine(str(migration_db))
     with Session(engine) as db:
         now = datetime(2026, 10, 1, tzinfo=UTC)
         db.add(Household(id=1, created_at=now))
@@ -152,7 +143,7 @@ def test_preference_migration_preserves_undated_history_and_reverses(tmp_path, m
                 created_via="manual", created_at=now,
             ))
         db.commit()
-    migrate("upgrade", "head")
+    command.upgrade(migration_config, "head")
     with Session(engine) as db:
         assert db.exec(select(PantryOutcome)).all() == []
         items = [db.get(PantryItem, n) for n in (1, 2, 3)]
@@ -161,13 +152,13 @@ def test_preference_migration_preserves_undated_history_and_reverses(tmp_path, m
         mark_eaten(db, household_id=1, item_id=3, today=date(2026, 10, 2), user_id=1)
         outcome = db.get(PantryOutcome, 3)
         assert outcome is not None and outcome.user_id == 1
-    migrate("downgrade", "0022_receipt_store_batch")
-    with sqlite3.connect(db_path) as con:
+    command.downgrade(migration_config, "0022_receipt_store_batch")
+    with sqlite3.connect(migration_db) as con:
         assert "pantryoutcome" not in {row[0] for row in con.execute(
             "SELECT name FROM sqlite_master WHERE type='table'")}
         assert con.execute("SELECT status FROM pantryitem ORDER BY id").fetchall() == [
             ("eaten",), ("tossed",), ("eaten",)]
-    migrate("upgrade", "head")
+    command.upgrade(migration_config, "head")
     with Session(engine) as db:
         assert db.exec(select(PantryOutcome)).all() == []
     engine.dispose()

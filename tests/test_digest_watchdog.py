@@ -2,38 +2,11 @@ from datetime import UTC, date, datetime, timedelta
 from unittest.mock import AsyncMock
 
 import pytest
-from sqlmodel import Session, SQLModel, create_engine
 
-from app.models import Household, PantryItem, User
+from app.models import PantryItem, User
 from app.scheduler import catch_up_missed_digests, send_digest_once
 
 TODAY = date(2026, 7, 8)
-
-
-@pytest.fixture
-def session_factory():
-    engine = create_engine("sqlite:///:memory:")
-    SQLModel.metadata.create_all(engine)
-
-    def make():
-        return Session(engine)
-
-    with make() as db:
-        household = Household(created_at=datetime.now(UTC))
-        db.add(household)
-        db.commit()
-        db.refresh(household)
-        assert household.id is not None
-        db.add(
-            User(
-                telegram_id=1,
-                chat_id=1,
-                household_id=household.id,
-                created_at=datetime.now(UTC),
-            )
-        )
-        db.commit()
-    return make
 
 
 def _seed_due_item(session_factory) -> None:

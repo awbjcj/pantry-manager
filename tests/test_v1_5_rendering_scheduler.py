@@ -2,11 +2,11 @@ from datetime import UTC, date, datetime, timedelta
 
 import pytest
 from apscheduler.schedulers.asyncio import AsyncIOScheduler
-from sqlmodel import Session, SQLModel, create_engine, select
+from sqlmodel import select
 
 from app.commands import CommandError, parse_callback
 from app.correction_service import AddPayload, CorrectPayload
-from app.models import Household, PantryItem, PendingCorrection, User
+from app.models import PantryItem, PendingCorrection
 from app.pantry_service import Stats, TextLLMCost
 from app.pending_service import create_pending
 from app.renderer import (
@@ -108,26 +108,6 @@ def test_render_stats_includes_text_llm_buckets():
     assert "Corrections" in text
     assert "Adds" in text
     assert "1 unknown" in text
-
-
-@pytest.fixture
-def session_factory():
-    engine = create_engine("sqlite:///:memory:")
-    SQLModel.metadata.create_all(engine)
-
-    def make():
-        return Session(engine)
-
-    with make() as db:
-        household = Household(created_at=datetime.now(UTC))
-        db.add(household)
-        db.commit()
-        db.refresh(household)
-        assert household.id is not None
-        db.add(User(telegram_id=1, chat_id=1, household_id=household.id,
-                    created_at=datetime.now(UTC)))
-        db.commit()
-    return make
 
 
 def test_build_digest_payload_resolves_user_household(session_factory):

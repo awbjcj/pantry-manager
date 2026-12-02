@@ -1,31 +1,10 @@
 from datetime import UTC, date, datetime
 
-import pytest
-from sqlmodel import Session, SQLModel, create_engine
-
-from app.models import Household, MealPlan, MealPlanEntry, PantryItem
+from app.models import MealPlan, MealPlanEntry, PantryItem
 from app.plan_service import tonight_entry
 from app.renderer import render_digest
 
 TODAY = date(2026, 8, 14)
-
-
-@pytest.fixture
-def session():
-    engine = create_engine("sqlite:///:memory:")
-    SQLModel.metadata.create_all(engine)
-    with Session(engine) as s:
-        yield s
-
-
-@pytest.fixture
-def household_id(session):
-    hh = Household(created_at=datetime.now(UTC))
-    session.add(hh)
-    session.commit()
-    session.refresh(hh)
-    assert hh.id is not None
-    return hh.id
 
 
 def _item(household_id):

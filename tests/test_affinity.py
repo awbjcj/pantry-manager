@@ -1,9 +1,6 @@
 import json
 from datetime import UTC, datetime, timedelta
 
-import pytest
-from sqlmodel import Session, SQLModel, create_engine
-
 from app.cook.affinity import affinity, list_recent_signals
 from app.cook.feedback import FeedbackSignal
 from app.cook.models import (
@@ -12,7 +9,7 @@ from app.cook.models import (
     RecipeIngredient,
     ScoredCandidate,
 )
-from app.models import CookSession, Household, User
+from app.models import CookSession
 
 
 def _sig(verdict: str, cuisine: str = "thai", ingredients=("tofu", "lime")):
@@ -59,32 +56,6 @@ def _scored(title="Pasta", cuisine="italian", ingredients=("pasta", "tomato")):
     )
     nut = NutritionScore(health_score=80, effort="easy", est_minutes=20, rationale="ok")
     return ScoredCandidate(recipe=rec, nutrition=nut, expiry_use=0.5, final_score=0.7)
-
-
-@pytest.fixture
-def session_factory():
-    engine = create_engine("sqlite:///:memory:")
-    SQLModel.metadata.create_all(engine)
-
-    def make():
-        return Session(engine)
-
-    with make() as db:
-        household = Household(created_at=datetime.now(UTC))
-        db.add(household)
-        db.commit()
-        db.refresh(household)
-        assert household.id is not None
-        db.add(
-            User(
-                telegram_id=1,
-                chat_id=1,
-                household_id=household.id,
-                created_at=datetime.now(UTC),
-            )
-        )
-        db.commit()
-    return make
 
 
 def _seed_cook(session_factory, *, feedback, feedback_at, title, cuisine, ingredients):

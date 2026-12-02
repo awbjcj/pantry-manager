@@ -57,17 +57,8 @@ def test_resolve_rejects_out_of_range_or_missing():
 
 
 @pytest.fixture
-def session():
-    engine = create_engine("sqlite:///:memory:")
-    SQLModel.metadata.create_all(engine)
-    with Session(engine) as db:
-        household = Household(created_at=datetime.now(UTC))
-        db.add(household)
-        db.commit()
-        db.refresh(household)
-        assert household.id is not None
-        db.add(User(telegram_id=1, chat_id=1, household_id=household.id, created_at=datetime.now(UTC)))
-        db.commit()
+def session(user_engine):
+    with Session(user_engine) as db:
         yield db
 
 

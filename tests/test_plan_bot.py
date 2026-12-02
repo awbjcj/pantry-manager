@@ -2,7 +2,6 @@ from datetime import UTC, datetime, timedelta
 from unittest.mock import AsyncMock
 
 import pytest
-from sqlmodel import Session, SQLModel, create_engine
 
 import app.bot as bot_mod
 import app.handlers.plan as plan_handlers
@@ -13,7 +12,7 @@ from app.cook.models import (
     RecipeIngredient,
     SourcedRecipe,
 )
-from app.models import Household, MealPlan, PantryItem, User
+from app.models import MealPlan, PantryItem
 from app.week_composer import DaySpec
 
 
@@ -58,32 +57,6 @@ def _sourced(title, *, ingredients, external_id, health=50, deliciousness=0.5):
         ),
         external_id=external_id,
     )
-
-
-@pytest.fixture
-def session_factory():
-    engine = create_engine("sqlite:///:memory:")
-    SQLModel.metadata.create_all(engine)
-
-    def make():
-        return Session(engine)
-
-    with make() as db:
-        household = Household(created_at=datetime.now(UTC))
-        db.add(household)
-        db.commit()
-        db.refresh(household)
-        assert household.id is not None
-        db.add(
-            User(
-                telegram_id=1,
-                chat_id=1,
-                household_id=household.id,
-                created_at=datetime.now(UTC),
-            )
-        )
-        db.commit()
-    return make
 
 
 def _seed_pantry(session_factory, today):

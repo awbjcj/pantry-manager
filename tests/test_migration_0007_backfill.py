@@ -1,20 +1,12 @@
-# tests/test_migration_0007_backfill.py
 import sqlite3
-import subprocess
+
+from alembic import command
 
 
-def _run_to(db, monkeypatch, revision):
-    monkeypatch.setenv("DATABASE_PATH", str(db))
-    r = subprocess.run(["uv", "run", "alembic", "upgrade", revision],
-                       capture_output=True, text=True, check=False)
-    assert r.returncode == 0, r.stderr
-
-
-def test_existing_user_and_rows_migrate_into_solo_household(tmp_path, monkeypatch):
-    db = tmp_path / "m.db"
+def test_existing_user_and_rows_migrate_into_solo_household(migration_db, migration_config):
     # Build the pre-0007 schema and seed one user + one pantry row + one cache row.
-    _run_to(db, monkeypatch, "0006_cook_v35")
-    con = sqlite3.connect(str(db))
+    command.upgrade(migration_config, "0006_cook_v35")
+    con = sqlite3.connect(migration_db)
     con.execute(
         "INSERT INTO user (telegram_id, chat_id, tz, digest_hour, llm_provider, "
         "diet, exclusions_json, preferred_cuisines_json, max_cook_minutes, "
@@ -36,9 +28,9 @@ def test_existing_user_and_rows_migrate_into_solo_household(tmp_path, monkeypatc
     con.commit()
     con.close()
 
-    _run_to(db, monkeypatch, "head")
+    command.upgrade(migration_config, "head")
 
-    con = sqlite3.connect(str(db))
+    con = sqlite3.connect(migration_db)
     cur = con.cursor()
     hh = cur.execute("SELECT id, diet, exclusions_json, household_size, profile_note "
                      "FROM household").fetchall()
@@ -55,10 +47,9 @@ def test_existing_user_and_rows_migrate_into_solo_household(tmp_path, monkeypatc
     con.close()
 
 
-def test_two_users_get_distinct_households(tmp_path, monkeypatch):
-    db = tmp_path / "m2.db"
-    _run_to(db, monkeypatch, "0006_cook_v35")
-    con = sqlite3.connect(str(db))
+def test_two_users_get_distinct_households(migration_db, migration_config):
+    command.upgrade(migration_config, "0006_cook_v35")
+    con = sqlite3.connect(migration_db)
     con.execute(
         "INSERT INTO user (telegram_id, chat_id, tz, digest_hour, llm_provider, "
         "diet, exclusions_json, preferred_cuisines_json, max_cook_minutes, "
@@ -90,9 +81,9 @@ def test_two_users_get_distinct_households(tmp_path, monkeypatch):
     con.commit()
     con.close()
 
-    _run_to(db, monkeypatch, "head")
+    command.upgrade(migration_config, "head")
 
-    con = sqlite3.connect(str(db))
+    con = sqlite3.connect(migration_db)
     cur = con.cursor()
     hh = cur.execute("SELECT id, diet FROM household ORDER BY id").fetchall()
     assert len(hh) == 2

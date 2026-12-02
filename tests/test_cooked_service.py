@@ -1,17 +1,8 @@
 from datetime import UTC, date, datetime
 
 import pytest
-from sqlmodel import Session, SQLModel, create_engine
 
 from app.models import CookedMeal, Household, User
-
-
-@pytest.fixture
-def session():
-    engine = create_engine("sqlite:///:memory:")
-    SQLModel.metadata.create_all(engine)
-    with Session(engine) as s:
-        yield s
 
 
 @pytest.fixture

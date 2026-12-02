@@ -1,11 +1,11 @@
 from datetime import UTC, date, datetime
 
 import pytest
-from sqlmodel import Session, SQLModel, create_engine, select
+from sqlmodel import Session, select
 
 from app.ingest_service import IngestSummary, ingest_photo
 from app.llm import LLMResult, ParsedItem, ParseResult
-from app.models import Household, PantryItem, User
+from app.models import PantryItem
 from app.renderer import render_ingest_reply
 from tests.fakes import FakeLLMClient
 
@@ -28,22 +28,8 @@ def test_parsed_item_can_be_excluded():
 
 
 @pytest.fixture
-def session():
-    engine = create_engine("sqlite:///:memory:")
-    SQLModel.metadata.create_all(engine)
-    with Session(engine) as db:
-        household = Household(created_at=datetime.now(UTC))
-        db.add(household)
-        db.commit()
-        db.refresh(household)
-        assert household.id is not None
-        db.add(User(
-            telegram_id=1,
-            chat_id=1,
-            household_id=household.id,
-            created_at=datetime.now(UTC),
-        ))
-        db.commit()
+def session(user_engine):
+    with Session(user_engine) as db:
         yield db
 
 

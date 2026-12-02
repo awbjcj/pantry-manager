@@ -3,7 +3,6 @@ from datetime import UTC, date, datetime, timedelta
 from typing import Any
 
 import pytest
-from sqlmodel import Session, SQLModel, create_engine
 
 from app.cook.models import (
     NutritionScore,
@@ -12,36 +11,10 @@ from app.cook.models import (
     ScoredCandidate,
     SourcedRecipe,
 )
-from app.models import Household, MealPlan, MealPlanEntry, PantryItem, User
+from app.models import MealPlan, MealPlanEntry, PantryItem
 from app.pantry_service import mark_eaten, mark_tossed
 from app.profile_service import FoodProfile
 from app.week_composer import DaySpec
-
-
-@pytest.fixture
-def session_factory():
-    engine = create_engine("sqlite:///:memory:")
-    SQLModel.metadata.create_all(engine)
-
-    def make():
-        return Session(engine)
-
-    with make() as db:
-        household = Household(created_at=datetime.now(UTC))
-        db.add(household)
-        db.commit()
-        db.refresh(household)
-        assert household.id is not None
-        db.add(
-            User(
-                telegram_id=1,
-                chat_id=1,
-                household_id=household.id,
-                created_at=datetime.now(UTC),
-            )
-        )
-        db.commit()
-    return make
 
 
 def test_meal_plan_models_roundtrip(session_factory):

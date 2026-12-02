@@ -3,7 +3,6 @@ from datetime import UTC, date, datetime, timedelta
 from unittest.mock import AsyncMock, MagicMock
 
 import pytest
-from sqlmodel import Session, SQLModel, create_engine
 
 from app import handler_support
 from app.bot import (
@@ -25,7 +24,7 @@ from app.cook.models import (
 )
 from app.llm import LLMResult, ParsedItem, ParseResult
 from app.messaging.identity_service import AuthorizationStamp
-from app.models import CookSession, Household, PantryItem, User
+from app.models import CookSession, PantryItem, User
 from app.shopping_service import add_missing
 from tests.fakes import (
     FakeLLMClient,
@@ -37,29 +36,8 @@ from tests.fakes import (
 
 
 @pytest.fixture
-def session_factory():
-    engine = create_engine("sqlite:///:memory:")
-    SQLModel.metadata.create_all(engine)
-
-    def make():
-        return Session(engine)
-
-    with make() as db:
-        household = Household(created_at=datetime.now(UTC))
-        db.add(household)
-        db.commit()
-        db.refresh(household)
-        assert household.id is not None
-        db.add(
-            User(
-                telegram_id=1,
-                chat_id=99,
-                household_id=household.id,
-                created_at=datetime.now(UTC),
-            )
-        )
-        db.commit()
-    return make
+def user_chat_id():
+    return 99
 
 
 def _msg(text: str):

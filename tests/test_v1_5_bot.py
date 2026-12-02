@@ -2,7 +2,7 @@ from datetime import UTC, date, datetime, timedelta
 from unittest.mock import AsyncMock, MagicMock
 
 import pytest
-from sqlmodel import Session, SQLModel, create_engine, select
+from sqlmodel import select
 
 import app.bot as bot_mod
 from app import handler_support
@@ -12,29 +12,14 @@ from app.correction_service import CorrectPayload, correct_payload_to_json
 from app.handlers import pantry as pantry_handlers
 from app.i18n import t
 from app.llm import CorrectionDiff, ProposedAddItem
-from app.models import Household, PantryItem, PendingCorrection, User
+from app.models import PantryItem, PendingCorrection, User
 from app.pending_service import create_pending
 from tests.fakes import FakeTextLLMClient
 
 
 @pytest.fixture
-def session_factory():
-    engine = create_engine("sqlite:///:memory:")
-    SQLModel.metadata.create_all(engine)
-
-    def make():
-        return Session(engine)
-
-    with make() as db:
-        household = Household(created_at=datetime.now(UTC))
-        db.add(household)
-        db.commit()
-        db.refresh(household)
-        assert household.id is not None
-        db.add(User(telegram_id=1, chat_id=99, household_id=household.id,
-                    created_at=datetime.now(UTC)))
-        db.commit()
-    return make
+def user_chat_id():
+    return 99
 
 
 def _msg(text: str):
@@ -363,4 +348,3 @@ async def test_apply_expired_pending_refuses_mutation(session_factory, monkeypat
     with session_factory() as db:
         assert db.get(PendingCorrection, pending_id).status == "expired"
         assert db.get(PantryItem, item_id).raw_name == "Milk"
-

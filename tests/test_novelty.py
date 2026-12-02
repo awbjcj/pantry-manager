@@ -1,7 +1,6 @@
 from datetime import UTC, date, datetime
 
 import pytest
-from sqlmodel import Session, SQLModel, create_engine
 
 from app.cook.logic import BLEND_WEIGHTS, blended_score
 from app.cook.models import (
@@ -16,7 +15,7 @@ from app.cook.novelty import (
     novelty,
     recipe_key,
 )
-from app.models import CookedMeal, Household
+from app.models import CookedMeal
 
 TODAY = date(2026, 8, 14)
 
@@ -30,24 +29,6 @@ def _cooked(household_id, key, *, days_ago, confirmed=True):
         cooked_on=date.fromordinal(TODAY.toordinal() - days_ago),
         confirmed_at=datetime.now(UTC) if confirmed else None,
     )
-
-
-@pytest.fixture
-def session():
-    engine = create_engine("sqlite:///:memory:")
-    SQLModel.metadata.create_all(engine)
-    with Session(engine) as s:
-        yield s
-
-
-@pytest.fixture
-def household_id(session):
-    hh = Household(created_at=datetime.now(UTC))
-    session.add(hh)
-    session.commit()
-    session.refresh(hh)
-    assert hh.id is not None
-    return hh.id
 
 
 def test_never_cooked_is_full_novelty():

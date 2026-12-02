@@ -1,8 +1,8 @@
 import sqlite3
-import subprocess
-import sys
 from datetime import UTC, datetime
 
+import pytest
+from alembic import command
 from sqlalchemy import text
 from sqlmodel import Session
 
@@ -11,23 +11,10 @@ from app.models import Household, PaymentEvent, User
 
 
 def test_identity_upgrade_preserves_ledger_and_guards_post_migration_writes(
-    tmp_path, monkeypatch
+    migration_db, migration_config
 ):
-    path = tmp_path / "identity.db"
-    monkeypatch.setenv("DATABASE_PATH", str(path))
-
-    def migrate(direction, revision, *, success=True):
-        result = subprocess.run(
-            [sys.executable, "-m", "alembic", direction, revision],
-            capture_output=True,
-            text=True,
-            check=False,
-        )
-        assert (result.returncode == 0) == success, result.stderr
-        return result
-
-    migrate("upgrade", "0023_pantry_outcome")
-    engine = make_engine(str(path))
+    command.upgrade(migration_config, "0023_pantry_outcome")
+    engine = make_engine(str(migration_db))
     with Session(engine) as session:
         session.add(Household(id=1, created_at=datetime(2026, 10, 1, tzinfo=UTC)))
         session.commit()
@@ -48,10 +35,10 @@ def test_identity_upgrade_preserves_ledger_and_guards_post_migration_writes(
             )
         )
         session.commit()
-    with sqlite3.connect(path) as db:
+    with sqlite3.connect(migration_db) as db:
         ledger_before = db.execute("SELECT * FROM paymentevent").fetchall()
-    migrate("upgrade", "head")
-    with sqlite3.connect(path) as db:
+    command.upgrade(migration_config, "head")
+    with sqlite3.connect(migration_db) as db:
         assert db.execute(
             "SELECT id,telegram_id,chat_id,lang FROM user"
         ).fetchall() == [(42, 42, 42, "zh")]
@@ -63,8 +50,8 @@ def test_identity_upgrade_preserves_ledger_and_guards_post_migration_writes(
         ).fetchall() == [(42, "42", 1)]
         assert db.execute("SELECT * FROM paymentevent").fetchall() == ledger_before
         assert db.execute("PRAGMA foreign_key_check").fetchall() == []
-    migrate("downgrade", "0023_pantry_outcome")
-    migrate("upgrade", "head")
+    command.downgrade(migration_config, "0023_pantry_outcome")
+    command.upgrade(migration_config, "head")
     with Session(engine) as session:
         session.add(
             User(
@@ -74,9 +61,9 @@ def test_identity_upgrade_preserves_ledger_and_guards_post_migration_writes(
             )
         )
         session.commit()
-    result = migrate("downgrade", "0023_pantry_outcome", success=False)
-    assert "restore database and application together" in result.stderr
-    with sqlite3.connect(path) as db:
+    with pytest.raises(RuntimeError, match="restore database and application together"):
+        command.downgrade(migration_config, "0023_pantry_outcome")
+    with sqlite3.connect(migration_db) as db:
         assert db.execute("SELECT count(*) FROM user").fetchone()[0] == 2
         assert db.execute(
             "SELECT name FROM sqlite_master WHERE name='messagingmessage'"

@@ -3,7 +3,7 @@ from datetime import UTC, datetime, timedelta
 from unittest.mock import AsyncMock
 
 import pytest
-from sqlmodel import Session, SQLModel, create_engine
+from sqlmodel import Session
 
 import app.bot as bot_mod
 import app.callbacks.cook as cook_callbacks
@@ -20,29 +20,8 @@ from app.cook.models import (
     SelectedItems,
 )
 from app.messaging.identity_service import AuthorizationStamp
-from app.models import CookSession, Household, PantryItem, User
+from app.models import CookSession, PantryItem, User
 from tests.fakes import FakeNutritionLLM, FakeRecipeLLM, FakeSelectionLLM
-
-
-def _engine_with_user():
-    engine = create_engine("sqlite:///:memory:")
-    SQLModel.metadata.create_all(engine)
-    with Session(engine) as db:
-        household = Household(created_at=datetime.now(UTC))
-        db.add(household)
-        db.commit()
-        db.refresh(household)
-        assert household.id is not None
-        db.add(
-            User(
-                telegram_id=1,
-                chat_id=1,
-                household_id=household.id,
-                created_at=datetime.now(UTC),
-            )
-        )
-        db.commit()
-    return engine
 
 
 class _Msg:
@@ -119,14 +98,13 @@ def _seed_cook(engine, **overrides):
         return cook.id
 
 
-def test_cook_first_round_creates_session_and_asks_meal_type(monkeypatch):
+def test_cook_first_round_creates_session_and_asks_meal_type(user_engine, monkeypatch):
     monkeypatch.setattr(handler_support, "ALLOWED_TELEGRAM_USER_ID", 1)
-    engine = _engine_with_user()
     msg = _Msg()
     asyncio.run(
         handle_cook(
             msg,
-            session_factory=lambda: Session(engine),
+            session_factory=lambda: Session(user_engine),
             now_provider=lambda tz: datetime(2026, 5, 30, 12, 0, tzinfo=UTC),
         )
     )
@@ -135,18 +113,17 @@ def test_cook_first_round_creates_session_and_asks_meal_type(monkeypatch):
     keyboard = msg.answer.await_args.kwargs["reply_markup"]
     assert keyboard.inline_keyboard[0][0].callback_data.startswith("cookpick:")
     assert ":meal:" in keyboard.inline_keyboard[0][0].callback_data
-    with Session(engine) as db:
+    with Session(user_engine) as db:
         rows = db.exec(__import__("sqlmodel").select(CookSession)).all()
         assert len(rows) == 1 and rows[0].status == "collecting"
 
 
-def test_cook_pick_advances_cuisine_to_purpose_then_ready_once(monkeypatch):
+def test_cook_pick_advances_cuisine_to_purpose_then_ready_once(user_engine, monkeypatch):
     monkeypatch.setattr(handler_support, "ALLOWED_TELEGRAM_USER_ID", 1)
-    engine = _engine_with_user()
     asyncio.run(
-        handle_cook(_Msg(), session_factory=lambda: Session(engine), now_provider=_NOW)
+        handle_cook(_Msg(), session_factory=lambda: Session(user_engine), now_provider=_NOW)
     )
-    with Session(engine) as db:
+    with Session(user_engine) as db:
         cook_id = db.exec(__import__("sqlmodel").select(CookSession)).all()[0].id
 
     spawn, spawned = _recording_spawn()
@@ -155,14 +132,14 @@ def test_cook_pick_advances_cuisine_to_purpose_then_ready_once(monkeypatch):
     asyncio.run(
         handle_cook_callback(
             meal_cb,
-            session_factory=lambda: Session(engine),
+            session_factory=lambda: Session(user_engine),
             now_provider=_NOW,
             spawn=spawn,
             bot=None,
             **_fakes(),
         )
     )
-    with Session(engine) as db:
+    with Session(user_engine) as db:
         cook = db.get(CookSession, cook_id)
         assert cook is not None
         assert cook.meal_type == "Dinner" and cook.cuisine is None
@@ -181,14 +158,14 @@ def test_cook_pick_advances_cuisine_to_purpose_then_ready_once(monkeypatch):
     asyncio.run(
         handle_cook_callback(
             cuisine_cb,
-            session_factory=lambda: Session(engine),
+            session_factory=lambda: Session(user_engine),
             now_provider=_NOW,
             spawn=spawn,
             bot=None,
             **_fakes(),
         )
     )
-    with Session(engine) as db:
+    with Session(user_engine) as db:
         cook = db.get(CookSession, cook_id)
         assert cook is not None
         assert cook.cuisine == "Italian"
@@ -206,14 +183,14 @@ def test_cook_pick_advances_cuisine_to_purpose_then_ready_once(monkeypatch):
     asyncio.run(
         handle_cook_callback(
             _Cb(f"cookpick:{cook_id}:purpose:0"),
-            session_factory=lambda: Session(engine),
+            session_factory=lambda: Session(user_engine),
             now_provider=_NOW,
             spawn=spawn,
             bot=None,
             **_fakes(),
         )
     )
-    with Session(engine) as db:
+    with Session(user_engine) as db:
         cook = db.get(CookSession, cook_id)
         assert cook is not None
         assert cook.purpose == "use_it_up"
@@ -223,7 +200,7 @@ def test_cook_pick_advances_cuisine_to_purpose_then_ready_once(monkeypatch):
     asyncio.run(
         handle_cook_callback(
             _Cb(f"cookpick:{cook_id}:purpose:0"),
-            session_factory=lambda: Session(engine),
+            session_factory=lambda: Session(user_engine),
             now_provider=_NOW,
             spawn=spawn,
             bot=None,
@@ -233,22 +210,21 @@ def test_cook_pick_advances_cuisine_to_purpose_then_ready_once(monkeypatch):
     assert len(spawned) == 1
 
 
-def test_more_cuisines_selection_uses_the_full_list_index(monkeypatch):
+def test_more_cuisines_selection_uses_the_full_list_index(user_engine, monkeypatch):
     from app.cook.options import MORE_CUISINES
 
     monkeypatch.setattr(handler_support, "ALLOWED_TELEGRAM_USER_ID", 1)
-    engine = _engine_with_user()
     asyncio.run(
-        handle_cook(_Msg(), session_factory=lambda: Session(engine), now_provider=_NOW)
+        handle_cook(_Msg(), session_factory=lambda: Session(user_engine), now_provider=_NOW)
     )
-    with Session(engine) as db:
+    with Session(user_engine) as db:
         cook_id = db.exec(__import__("sqlmodel").select(CookSession)).one().id
 
     spawn, spawned = _recording_spawn()
     asyncio.run(
         handle_cook_callback(
             _Cb(f"cookpick:{cook_id}:meal:0"),
-            session_factory=lambda: Session(engine),
+            session_factory=lambda: Session(user_engine),
             now_provider=_NOW,
             spawn=spawn,
             bot=None,
@@ -260,7 +236,7 @@ def test_more_cuisines_selection_uses_the_full_list_index(monkeypatch):
     asyncio.run(
         handle_cook_callback(
             expand_cb,
-            session_factory=lambda: Session(engine),
+            session_factory=lambda: Session(user_engine),
             now_provider=_NOW,
             spawn=spawn,
             bot=None,
@@ -277,7 +253,7 @@ def test_more_cuisines_selection_uses_the_full_list_index(monkeypatch):
     asyncio.run(
         handle_cook_callback(
             _Cb(f"cookpick:{cook_id}:cuisine_full:7"),
-            session_factory=lambda: Session(engine),
+            session_factory=lambda: Session(user_engine),
             now_provider=_NOW,
             spawn=spawn,
             bot=None,
@@ -285,7 +261,7 @@ def test_more_cuisines_selection_uses_the_full_list_index(monkeypatch):
         )
     )
 
-    with Session(engine) as db:
+    with Session(user_engine) as db:
         cook = db.get(CookSession, cook_id)
         assert cook is not None
         assert cook.cuisine == MORE_CUISINES[7]
@@ -294,20 +270,19 @@ def test_more_cuisines_selection_uses_the_full_list_index(monkeypatch):
     assert spawned == []
 
 
-def test_more_cuisines_back_button_returns_to_the_quick_menu(monkeypatch):
+def test_more_cuisines_back_button_returns_to_the_quick_menu(user_engine, monkeypatch):
     monkeypatch.setattr(handler_support, "ALLOWED_TELEGRAM_USER_ID", 1)
-    engine = _engine_with_user()
     asyncio.run(
-        handle_cook(_Msg(), session_factory=lambda: Session(engine), now_provider=_NOW)
+        handle_cook(_Msg(), session_factory=lambda: Session(user_engine), now_provider=_NOW)
     )
-    with Session(engine) as db:
+    with Session(user_engine) as db:
         cook_id = db.exec(__import__("sqlmodel").select(CookSession)).one().id
 
     spawn, spawned = _recording_spawn()
     asyncio.run(
         handle_cook_callback(
             _Cb(f"cookpick:{cook_id}:meal:0"),
-            session_factory=lambda: Session(engine),
+            session_factory=lambda: Session(user_engine),
             now_provider=_NOW,
             spawn=spawn,
             bot=None,
@@ -319,7 +294,7 @@ def test_more_cuisines_back_button_returns_to_the_quick_menu(monkeypatch):
     asyncio.run(
         handle_cook_callback(
             expand_cb,
-            session_factory=lambda: Session(engine),
+            session_factory=lambda: Session(user_engine),
             now_provider=_NOW,
             spawn=spawn,
             bot=None,
@@ -339,7 +314,7 @@ def test_more_cuisines_back_button_returns_to_the_quick_menu(monkeypatch):
     asyncio.run(
         handle_cook_callback(
             back_cb,
-            session_factory=lambda: Session(engine),
+            session_factory=lambda: Session(user_engine),
             now_provider=_NOW,
             spawn=spawn,
             bot=None,
@@ -353,7 +328,7 @@ def test_more_cuisines_back_button_returns_to_the_quick_menu(monkeypatch):
     ]
     assert f"cookpick:{cook_id}:cuisine:0" in quick_callbacks
 
-    with Session(engine) as db:
+    with Session(user_engine) as db:
         cook = db.get(CookSession, cook_id)
         assert cook is not None
         assert cook.cuisine is None
@@ -361,17 +336,16 @@ def test_more_cuisines_back_button_returns_to_the_quick_menu(monkeypatch):
     assert spawned == []
 
 
-def test_adjust_resets_choices_but_preserves_selected_item_ids(monkeypatch):
+def test_adjust_resets_choices_but_preserves_selected_item_ids(user_engine, monkeypatch):
     monkeypatch.setattr(handler_support, "ALLOWED_TELEGRAM_USER_ID", 1)
-    engine = _engine_with_user()
-    cook_id = _seed_cook(engine)
+    cook_id = _seed_cook(user_engine)
     cb = _Cb(f"cookadj:{cook_id}")
     spawn, spawned = _recording_spawn()
 
     asyncio.run(
         handle_cook_callback(
             cb,
-            session_factory=lambda: Session(engine),
+            session_factory=lambda: Session(user_engine),
             now_provider=_NOW,
             spawn=spawn,
             bot=None,
@@ -379,7 +353,7 @@ def test_adjust_resets_choices_but_preserves_selected_item_ids(monkeypatch):
         )
     )
 
-    with Session(engine) as db:
+    with Session(user_engine) as db:
         cook = db.get(CookSession, cook_id)
         assert cook is not None
         assert cook.status == "collecting"
@@ -397,20 +371,19 @@ def test_adjust_resets_choices_but_preserves_selected_item_ids(monkeypatch):
     assert f"cookmore:{cook_id}:cuisine_full" in callbacks
 
 
-def test_cook_stale_meal_tap_after_round_one_does_not_pick_cuisine(monkeypatch):
+def test_cook_stale_meal_tap_after_round_one_does_not_pick_cuisine(user_engine, monkeypatch):
     monkeypatch.setattr(handler_support, "ALLOWED_TELEGRAM_USER_ID", 1)
-    engine = _engine_with_user()
     asyncio.run(
-        handle_cook(_Msg(), session_factory=lambda: Session(engine), now_provider=_NOW)
+        handle_cook(_Msg(), session_factory=lambda: Session(user_engine), now_provider=_NOW)
     )
-    with Session(engine) as db:
+    with Session(user_engine) as db:
         cook_id = db.exec(__import__("sqlmodel").select(CookSession)).all()[0].id
 
     spawn, spawned = _recording_spawn()
     asyncio.run(
         handle_cook_callback(
             _Cb(f"cookpick:{cook_id}:meal:0"),
-            session_factory=lambda: Session(engine),
+            session_factory=lambda: Session(user_engine),
             now_provider=_NOW,
             spawn=spawn,
             bot=None,
@@ -420,7 +393,7 @@ def test_cook_stale_meal_tap_after_round_one_does_not_pick_cuisine(monkeypatch):
     asyncio.run(
         handle_cook_callback(
             _Cb(f"cookpick:{cook_id}:meal:0"),
-            session_factory=lambda: Session(engine),
+            session_factory=lambda: Session(user_engine),
             now_provider=_NOW,
             spawn=spawn,
             bot=None,
@@ -429,7 +402,7 @@ def test_cook_stale_meal_tap_after_round_one_does_not_pick_cuisine(monkeypatch):
     )
 
     assert spawned == []
-    with Session(engine) as db:
+    with Session(user_engine) as db:
         cook = db.get(CookSession, cook_id)
         assert cook is not None
         assert cook.meal_type == "Dinner"
@@ -437,20 +410,19 @@ def test_cook_stale_meal_tap_after_round_one_does_not_pick_cuisine(monkeypatch):
         assert cook.status == "collecting"
 
 
-def test_cook_legacy_stale_meal_tap_after_round_one_does_not_pick_cuisine(monkeypatch):
+def test_cook_legacy_stale_meal_tap_after_round_one_does_not_pick_cuisine(user_engine, monkeypatch):
     monkeypatch.setattr(handler_support, "ALLOWED_TELEGRAM_USER_ID", 1)
-    engine = _engine_with_user()
     asyncio.run(
-        handle_cook(_Msg(), session_factory=lambda: Session(engine), now_provider=_NOW)
+        handle_cook(_Msg(), session_factory=lambda: Session(user_engine), now_provider=_NOW)
     )
-    with Session(engine) as db:
+    with Session(user_engine) as db:
         cook_id = db.exec(__import__("sqlmodel").select(CookSession)).all()[0].id
 
     spawn, spawned = _recording_spawn()
     asyncio.run(
         handle_cook_callback(
             _Cb(f"cookpick:{cook_id}:meal:0"),
-            session_factory=lambda: Session(engine),
+            session_factory=lambda: Session(user_engine),
             now_provider=_NOW,
             spawn=spawn,
             bot=None,
@@ -460,7 +432,7 @@ def test_cook_legacy_stale_meal_tap_after_round_one_does_not_pick_cuisine(monkey
     asyncio.run(
         handle_cook_callback(
             _Cb(f"cookpick:{cook_id}:0"),
-            session_factory=lambda: Session(engine),
+            session_factory=lambda: Session(user_engine),
             now_provider=_NOW,
             spawn=spawn,
             bot=None,
@@ -469,7 +441,7 @@ def test_cook_legacy_stale_meal_tap_after_round_one_does_not_pick_cuisine(monkey
     )
 
     assert spawned == []
-    with Session(engine) as db:
+    with Session(user_engine) as db:
         cook = db.get(CookSession, cook_id)
         assert cook is not None
         assert cook.meal_type == "Dinner"
@@ -477,13 +449,12 @@ def test_cook_legacy_stale_meal_tap_after_round_one_does_not_pick_cuisine(monkey
         assert cook.status == "collecting"
 
 
-def test_cook_first_round_edit_failure_resends_and_commits_meal_type(monkeypatch):
+def test_cook_first_round_edit_failure_resends_and_commits_meal_type(user_engine, monkeypatch):
     monkeypatch.setattr(handler_support, "ALLOWED_TELEGRAM_USER_ID", 1)
-    engine = _engine_with_user()
     asyncio.run(
-        handle_cook(_Msg(), session_factory=lambda: Session(engine), now_provider=_NOW)
+        handle_cook(_Msg(), session_factory=lambda: Session(user_engine), now_provider=_NOW)
     )
-    with Session(engine) as db:
+    with Session(user_engine) as db:
         cook_id = db.exec(__import__("sqlmodel").select(CookSession)).all()[0].id
 
     cb = _Cb(f"cookpick:{cook_id}:meal:0")
@@ -492,7 +463,7 @@ def test_cook_first_round_edit_failure_resends_and_commits_meal_type(monkeypatch
     asyncio.run(
         handle_cook_callback(
             cb,
-            session_factory=lambda: Session(engine),
+            session_factory=lambda: Session(user_engine),
             now_provider=_NOW,
             spawn=spawn,
             bot=None,
@@ -503,17 +474,16 @@ def test_cook_first_round_edit_failure_resends_and_commits_meal_type(monkeypatch
     cb.message.answer.assert_awaited_once()
     cb.answer.assert_awaited_with()
     assert spawned == []
-    with Session(engine) as db:
+    with Session(user_engine) as db:
         cook = db.get(CookSession, cook_id)
         assert cook is not None
         assert cook.meal_type == "Dinner"
         assert cook.status == "collecting"
 
 
-def test_cook_pick_expires_collecting_session_without_spawning(monkeypatch):
+def test_cook_pick_expires_collecting_session_without_spawning(user_engine, monkeypatch):
     monkeypatch.setattr(handler_support, "ALLOWED_TELEGRAM_USER_ID", 1)
-    engine = _engine_with_user()
-    with Session(engine) as db:
+    with Session(user_engine) as db:
         now = _NOW("America/Detroit").replace(tzinfo=None)
         db.add(
             CookSession(
@@ -533,7 +503,7 @@ def test_cook_pick_expires_collecting_session_without_spawning(monkeypatch):
     asyncio.run(
         handle_cook_callback(
             cb,
-            session_factory=lambda: Session(engine),
+            session_factory=lambda: Session(user_engine),
             now_provider=_NOW,
             spawn=spawn,
             bot=None,
@@ -543,26 +513,25 @@ def test_cook_pick_expires_collecting_session_without_spawning(monkeypatch):
 
     cb.answer.assert_awaited_with("this cook session expired - start a new /cook")
     assert spawned == []
-    with Session(engine) as db:
+    with Session(user_engine) as db:
         cook = db.get(CookSession, cook_id)
         assert cook is not None
         assert cook.status == "expired"
 
 
-def test_expired_done_session_blocks_more_without_searching(monkeypatch):
+def test_expired_done_session_blocks_more_without_searching(user_engine, monkeypatch):
     monkeypatch.setattr(handler_support, "ALLOWED_TELEGRAM_USER_ID", 1)
     run_more = AsyncMock(return_value=[])
     monkeypatch.setattr(cook_callbacks, "run_cook_more", run_more)
-    engine = _engine_with_user()
     now = _NOW("America/Detroit").replace(tzinfo=None)
-    cook_id = _seed_cook(engine, expires_at=now - timedelta(seconds=1))
+    cook_id = _seed_cook(user_engine, expires_at=now - timedelta(seconds=1))
     cb = _Cb(f"cookmore2:{cook_id}")
     spawn, spawned = _recording_spawn()
 
     asyncio.run(
         handle_cook_callback(
             cb,
-            session_factory=lambda: Session(engine),
+            session_factory=lambda: Session(user_engine),
             now_provider=_NOW,
             spawn=spawn,
             bot=None,
@@ -576,22 +545,21 @@ def test_expired_done_session_blocks_more_without_searching(monkeypatch):
     assert "expired" in str(cb.answer.await_args).lower()
 
 
-def test_more_tap_shows_error_and_restores_done_when_search_raises(monkeypatch):
+def test_more_tap_shows_error_and_restores_done_when_search_raises(user_engine, monkeypatch):
     monkeypatch.setattr(handler_support, "ALLOWED_TELEGRAM_USER_ID", 1)
 
     async def failing_run_cook_more(*args, **kwargs):
         raise RuntimeError("source exploded")
 
     monkeypatch.setattr(cook_callbacks, "run_cook_more", failing_run_cook_more)
-    engine = _engine_with_user()
-    cook_id = _seed_cook(engine)
+    cook_id = _seed_cook(user_engine)
     cb = _Cb(f"cookmore2:{cook_id}")
     spawn, spawned = _recording_spawn()
 
     asyncio.run(
         handle_cook_callback(
             cb,
-            session_factory=lambda: Session(engine),
+            session_factory=lambda: Session(user_engine),
             now_provider=_NOW,
             spawn=spawn,
             bot=None,
@@ -601,16 +569,15 @@ def test_more_tap_shows_error_and_restores_done_when_search_raises(monkeypatch):
 
     assert spawned == []
     cb.message.edit_text.assert_awaited()
-    with Session(engine) as db:
+    with Session(user_engine) as db:
         cook = db.get(CookSession, cook_id)
         assert cook is not None
         assert cook.status == "done"
 
 
-def test_double_more_tap_claims_done_session_for_only_one_search(monkeypatch):
+def test_double_more_tap_claims_done_session_for_only_one_search(user_engine, monkeypatch):
     monkeypatch.setattr(handler_support, "ALLOWED_TELEGRAM_USER_ID", 1)
-    engine = _engine_with_user()
-    cook_id = _seed_cook(engine)
+    cook_id = _seed_cook(user_engine)
     entered = asyncio.Event()
     release = asyncio.Event()
     search_calls = 0
@@ -631,7 +598,7 @@ def test_double_more_tap_claims_done_session_for_only_one_search(monkeypatch):
         first_task = asyncio.create_task(
             handle_cook_callback(
                 first,
-                session_factory=lambda: Session(engine),
+                session_factory=lambda: Session(user_engine),
                 now_provider=_NOW,
                 spawn=spawn,
                 bot=None,
@@ -642,7 +609,7 @@ def test_double_more_tap_claims_done_session_for_only_one_search(monkeypatch):
         second_task = asyncio.create_task(
             handle_cook_callback(
                 second,
-                session_factory=lambda: Session(engine),
+                session_factory=lambda: Session(user_engine),
                 now_provider=_NOW,
                 spawn=spawn,
                 bot=None,
@@ -657,21 +624,20 @@ def test_double_more_tap_claims_done_session_for_only_one_search(monkeypatch):
 
     assert search_calls == 1
     assert spawned == []
-    with Session(engine) as db:
+    with Session(user_engine) as db:
         cook = db.get(CookSession, cook_id)
         assert cook is not None
         assert cook.status == "done"
 
 
-def test_cook_callback_rejects_unauthorized(monkeypatch):
+def test_cook_callback_rejects_unauthorized(user_engine, monkeypatch):
     monkeypatch.setattr(handler_support, "ALLOWED_TELEGRAM_USER_ID", 1)
-    engine = _engine_with_user()
     cb = _Cb("cookpick:1:0", user_id=999)
     spawn, spawned = _recording_spawn()
     asyncio.run(
         handle_cook_callback(
             cb,
-            session_factory=lambda: Session(engine),
+            session_factory=lambda: Session(user_engine),
             now_provider=_NOW,
             spawn=spawn,
             bot=None,
@@ -682,14 +648,13 @@ def test_cook_callback_rejects_unauthorized(monkeypatch):
     assert spawned == []
 
 
-def test_cook_alt_still_works_on_a_done_session_older_than_the_collect_ttl(monkeypatch):
+def test_cook_alt_still_works_on_a_done_session_older_than_the_collect_ttl(user_engine, monkeypatch):
     # A "done" cook's expires_at is never extended past its original 10-minute
     # collecting-round TTL, so "Show alternatives" must stay available on an
     # old done session (only More/Adjust are gated by that timestamp).
     monkeypatch.setattr(handler_support, "ALLOWED_TELEGRAM_USER_ID", 1)
-    engine = _engine_with_user()
     cook_id = _seed_cook(
-        engine,
+        user_engine,
         expires_at=_NOW("America/Detroit").replace(tzinfo=None) - timedelta(hours=2),
     )
     cb = _Cb(f"cookalt:{cook_id}")
@@ -698,7 +663,7 @@ def test_cook_alt_still_works_on_a_done_session_older_than_the_collect_ttl(monke
     asyncio.run(
         handle_cook_callback(
             cb,
-            session_factory=lambda: Session(engine),
+            session_factory=lambda: Session(user_engine),
             now_provider=_NOW,
             spawn=spawn,
             bot=None,
@@ -707,18 +672,17 @@ def test_cook_alt_still_works_on_a_done_session_older_than_the_collect_ttl(monke
     )
 
     cb.answer.assert_awaited_with("showing alternatives")
-    with Session(engine) as db:
+    with Session(user_engine) as db:
         cook = db.get(CookSession, cook_id)
         assert cook is not None
         assert cook.status == "done"
 
 
-def test_run_cook_and_render_completes_and_edits(monkeypatch):
+def test_run_cook_and_render_completes_and_edits(user_engine, monkeypatch):
     monkeypatch.setattr(handler_support, "ALLOWED_TELEGRAM_USER_ID", 1)
-    engine = _engine_with_user()
     today_dt = datetime(2026, 5, 30, 12, 0, tzinfo=UTC)
     today = today_dt.date()
-    with Session(engine) as db:
+    with Session(user_engine) as db:
         for i in range(4):
             db.add(
                 PantryItem(
@@ -791,7 +755,7 @@ def test_run_cook_and_render_completes_and_edits(monkeypatch):
 
     asyncio.run(
         run_cook_and_render(
-            lambda: Session(engine),
+            lambda: Session(user_engine),
             authorization=AuthorizationStamp(1, 1, 0),
             user_tz="America/Detroit",
             cook_id=cook_id,
@@ -802,7 +766,7 @@ def test_run_cook_and_render_completes_and_edits(monkeypatch):
             bot=bot,
         )
     )
-    with Session(engine) as db:
+    with Session(user_engine) as db:
         cook = db.get(CookSession, cook_id)
         assert cook is not None
         assert cook.status == "done"
@@ -813,14 +777,13 @@ def test_run_cook_and_render_completes_and_edits(monkeypatch):
 @pytest.mark.parametrize(
     "revocation_stage", ["before_start", "rejoined", "during_cook", "during_render"]
 )
-def test_deferred_cook_rechecks_membership(revocation_stage, monkeypatch):
+def test_deferred_cook_rechecks_membership(user_engine, revocation_stage, monkeypatch):
     from app.handlers import cook as cook_worker
     from app.messaging.identity_service import revoke_membership
     from app.views import LocalizedView
 
-    engine = _engine_with_user()
     now = _NOW("America/Detroit")
-    with Session(engine) as db:
+    with Session(user_engine) as db:
         cook = CookSession(
             household_id=1,
             chat_id=1,
@@ -835,7 +798,7 @@ def test_deferred_cook_rechecks_membership(revocation_stage, monkeypatch):
     assert cook_id is not None
 
     def revoke():
-        with Session(engine) as db:
+        with Session(user_engine) as db:
             member = db.get(User, 1)
             assert member is not None
             revoke_membership(db, member)
@@ -861,7 +824,7 @@ def test_deferred_cook_rechecks_membership(revocation_stage, monkeypatch):
     if denied_at_start:
         revoke()
     if revocation_stage == "rejoined":
-        with Session(engine) as db:
+        with Session(user_engine) as db:
             member = db.get(User, 1)
             assert member is not None
             member.membership_active = True
@@ -870,7 +833,7 @@ def test_deferred_cook_rechecks_membership(revocation_stage, monkeypatch):
 
     asyncio.run(
         run_cook_and_render(
-            lambda: Session(engine),
+            lambda: Session(user_engine),
             authorization=authorization,
             user_tz="America/Detroit",
             cook_id=cook_id,

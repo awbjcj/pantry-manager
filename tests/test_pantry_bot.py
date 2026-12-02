@@ -4,39 +4,17 @@ from datetime import UTC, date, datetime, timedelta
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
-from sqlmodel import Session, SQLModel, create_engine
 
 import app.bot as bot_mod
 import app.callbacks.actions as action_callbacks
 import app.callbacks.items as item_callbacks
-from app.models import Household, NameTranslation, PantryItem, Receipt, User
+from app.models import NameTranslation, PantryItem, Receipt, User
 from tests.fakes import FakeTranslationLLM
 
 
 @pytest.fixture
-def session_factory():
-    engine = create_engine("sqlite:///:memory:")
-    SQLModel.metadata.create_all(engine)
-
-    def make():
-        return Session(engine)
-
-    with make() as db:
-        household = Household(created_at=datetime.now(UTC))
-        db.add(household)
-        db.commit()
-        db.refresh(household)
-        assert household.id is not None
-        db.add(
-            User(
-                telegram_id=1,
-                chat_id=99,
-                household_id=household.id,
-                created_at=datetime.now(UTC),
-            )
-        )
-        db.commit()
-    return make
+def user_chat_id():
+    return 99
 
 
 def _now(tz: str) -> datetime:

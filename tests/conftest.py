@@ -1,12 +1,19 @@
 """Shared test infrastructure; database contents remain isolated per test."""
 
+import sqlite3
+from collections.abc import Iterator
+from contextlib import closing
+from datetime import UTC, datetime
 from pathlib import Path
 from shutil import copyfile
 
 import pytest
-from sqlmodel import SQLModel, create_engine
+from alembic.config import Config
+from sqlalchemy import Engine
+from sqlmodel import Session, SQLModel, create_engine
 
-import app.models  # noqa: F401 - register every table even for a focused test run
+from app.db import make_session_factory
+from app.models import Household, User
 
 
 @pytest.fixture(scope="session")
@@ -35,3 +42,73 @@ def sqlite_db_path(_empty_sqlite_schema: Path, tmp_path: Path) -> Path:
     path = tmp_path / "test.db"
     copyfile(_empty_sqlite_schema, path)
     return path
+
+
+@pytest.fixture
+def memory_engine(_empty_sqlite_schema: Path) -> Iterator[Engine]:
+    """Copy the schema into a private in-memory database for this test."""
+    engine = create_engine("sqlite:///:memory:")
+    try:
+        with closing(sqlite3.connect(_empty_sqlite_schema)) as template, engine.connect() as db:
+            connection = db.connection.driver_connection
+            assert isinstance(connection, sqlite3.Connection)
+            template.backup(connection)
+        yield engine
+    finally:
+        engine.dispose()
+
+
+@pytest.fixture
+def session(memory_engine: Engine) -> Iterator[Session]:
+    with Session(memory_engine) as db:
+        yield db
+
+
+@pytest.fixture
+def household_id(session: Session) -> int:
+    household = Household(created_at=datetime.now(UTC))
+    session.add(household)
+    session.commit()
+    assert household.id is not None
+    return household.id
+
+
+@pytest.fixture
+def user_chat_id() -> int:
+    return 1
+
+
+@pytest.fixture
+def user_engine(memory_engine: Engine, user_chat_id: int) -> Engine:
+    """Seed Telegram user 1 and their household in the test's own database."""
+    with Session(memory_engine) as db:
+        now = datetime.now(UTC)
+        household = Household(created_at=now)
+        db.add(household)
+        db.flush()
+        assert household.id is not None
+        db.add(User(telegram_id=1, chat_id=user_chat_id, household_id=household.id, created_at=now))
+        db.commit()
+    return memory_engine
+
+
+@pytest.fixture
+def session_factory(user_engine: Engine):
+    """Independent sessions for handlers acting on the seeded user."""
+    return make_session_factory(user_engine)
+
+
+@pytest.fixture
+def migration_db(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+    path = tmp_path / "migration.db"
+    monkeypatch.setenv("DATABASE_PATH", str(path))
+    return path
+
+
+@pytest.fixture
+def migration_config(migration_db: Path) -> Config:
+    # Historical revisions run on a fresh file. Avoid loading alembic.ini's
+    # process-wide logging configuration into pytest.
+    config = Config()
+    config.set_main_option("script_location", str(Path(__file__).resolve().parents[1] / "migrations"))
+    return config

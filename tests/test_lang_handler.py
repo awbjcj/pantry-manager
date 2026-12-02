@@ -1,32 +1,15 @@
-from datetime import UTC, datetime
 from unittest.mock import AsyncMock, MagicMock
 
 import pytest
-from sqlmodel import Session, SQLModel, create_engine
 
 import app.bot as bot_mod
 from app import handler_support
-from app.models import Household, User
+from app.models import User
 
 
 @pytest.fixture
-def session_factory():
-    engine = create_engine("sqlite:///:memory:")
-    SQLModel.metadata.create_all(engine)
-
-    def make():
-        return Session(engine)
-
-    with make() as db:
-        hh = Household(created_at=datetime.now(UTC))
-        db.add(hh)
-        db.commit()
-        db.refresh(hh)
-        assert hh.id is not None
-        db.add(User(telegram_id=1, chat_id=99, household_id=hh.id,
-                    created_at=datetime.now(UTC)))
-        db.commit()
-    return make
+def user_chat_id():
+    return 99
 
 
 def _msg(text: str):

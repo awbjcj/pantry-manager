@@ -1,6 +1,6 @@
 from datetime import UTC, datetime
 
-from sqlmodel import Session, SQLModel, create_engine, select
+from sqlmodel import Session, select
 
 from app.cook.logic import missing_ingredients
 from app.cook.models import RecipeIngredient
@@ -11,21 +11,6 @@ from app.shopping_service import (
     check_off_purchased_names,
     list_pending,
 )
-
-
-def _engine():
-    engine = create_engine("sqlite:///:memory:")
-    SQLModel.metadata.create_all(engine)
-    with Session(engine) as db:
-        household = Household(created_at=datetime.now(UTC))
-        db.add(household)
-        db.commit()
-        db.refresh(household)
-        assert household.id is not None
-        db.add(User(telegram_id=1, chat_id=1, household_id=household.id,
-                    created_at=datetime.now(UTC)))
-        db.commit()
-    return engine
 
 
 def _now(minute=0):
@@ -39,9 +24,8 @@ def test_missing_ingredients_returns_objects_not_in_pantry():
     assert [m.name for m in missing] == ["Pasta"]
 
 
-def test_add_missing_inserts_and_dedups():
-    engine = _engine()
-    with Session(engine) as db:
+def test_add_missing_inserts_and_dedups(user_engine):
+    with Session(user_engine) as db:
         ings = [RecipeIngredient(name="Pasta", qty=200, unit="g"),
                 RecipeIngredient(name="Basil")]
         result = add_missing(db, household_id=1, ingredients=ings, now=_now())
@@ -58,9 +42,8 @@ def test_add_missing_inserts_and_dedups():
         assert pasta.qty == 200 and pasta.unit == "g"
 
 
-def test_list_pending_excludes_bought_and_check_off_is_idempotent():
-    engine = _engine()
-    with Session(engine) as db:
+def test_list_pending_excludes_bought_and_check_off_is_idempotent(user_engine):
+    with Session(user_engine) as db:
         add_missing(db, household_id=1,
                     ingredients=[RecipeIngredient(name="Eggs")], now=_now())
         pending = list_pending(db, household_id=1)
@@ -73,9 +56,8 @@ def test_list_pending_excludes_bought_and_check_off_is_idempotent():
         assert check_off(db, household_id=1, shopping_id=sid, now=_now(6)) is False
 
 
-def test_check_off_rejects_other_users_row():
-    engine = _engine()
-    with Session(engine) as db:
+def test_check_off_rejects_other_users_row(user_engine):
+    with Session(user_engine) as db:
         household = Household(created_at=datetime.now(UTC))
         db.add(household)
         db.commit()
@@ -91,9 +73,8 @@ def test_check_off_rejects_other_users_row():
         assert check_off(db, household_id=2, shopping_id=sid, now=_now(5)) is False
 
 
-def test_check_off_purchased_names_matches_normalized_pending_rows():
-    engine = _engine()
-    with Session(engine) as db:
+def test_check_off_purchased_names_matches_normalized_pending_rows(user_engine):
+    with Session(user_engine) as db:
         add_missing(
             db,
             household_id=1,

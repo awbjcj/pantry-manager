@@ -1,47 +1,18 @@
 from datetime import UTC, datetime
 
-import pytest
-from sqlmodel import Session, SQLModel, create_engine
-
-from app.models import CookSession, Household, User
+from app.models import CookSession
 from app.pantry_service import Stats, compute_stats
 from app.renderer import render_stats
 
 
-@pytest.fixture
-def session():
-    engine = create_engine("sqlite:///:memory:")
-    SQLModel.metadata.create_all(engine)
-    with Session(engine) as s:
-        yield s
-
-
-@pytest.fixture
-def household_id(session):
-    hh = Household(created_at=datetime.now(UTC))
-    session.add(hh)
-    session.commit()
-    session.refresh(hh)
-    assert hh.id is not None
-    return hh.id
-
-
-def test_compute_stats_counts_feedback():
-    engine = create_engine("sqlite:///:memory:")
-    SQLModel.metadata.create_all(engine)
-    now = datetime(2026, 5, 30, 12, 0, tzinfo=UTC)
-    with Session(engine) as db:
-        household = Household(created_at=datetime.now(UTC))
-        db.add(household)
-        db.commit()
-        db.refresh(household)
-        assert household.id is not None
-        db.add(User(telegram_id=1, chat_id=1, household_id=household.id, created_at=datetime.now(UTC)))
+def test_compute_stats_counts_feedback(session_factory):
+    now = datetime(2026, 5, 30, 12, tzinfo=UTC)
+    with session_factory() as db:
         for fb in ("liked", "liked", "disliked", "none"):
-            db.add(CookSession(household_id=household.id, status="done", chat_id=1, selected_item_ids="[]",
+            db.add(CookSession(household_id=1, status="done", chat_id=1, selected_item_ids="[]",
                                feedback=fb, created_at=now, expires_at=now))
         db.commit()
-        stats = compute_stats(db, household_id=household.id,
+        stats = compute_stats(db, household_id=1,
                               now=datetime(2026, 5, 30, 13, 0, tzinfo=UTC))
         assert stats.cook_feedback_count == 3  # liked+liked+disliked
         assert stats.cook_liked_count == 2

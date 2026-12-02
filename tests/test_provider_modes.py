@@ -12,7 +12,7 @@ from datetime import UTC, datetime
 from typing import Any, cast
 
 import pytest
-from sqlmodel import Session, SQLModel, create_engine, select
+from sqlmodel import Session, select
 
 from app.models import ProviderModeOverride
 from app.operator import auth as operator_auth
@@ -119,14 +119,6 @@ async def test_deepseek_text_search_executes_with_the_direct_key_and_endpoint():
     assert len(requests) == 1
     assert str(requests[0].url) == "https://api.deepseek.com/v1/tools/search"
     assert requests[0].headers["authorization"] == "Bearer direct-test-key"
-
-
-@pytest.fixture
-def session():
-    engine = create_engine("sqlite://")
-    SQLModel.metadata.create_all(engine)
-    with Session(engine) as s:
-        yield s
 
 
 # --------------------------------------------------------------------------- #

@@ -6,12 +6,12 @@ from datetime import UTC, date, datetime, timedelta
 from types import SimpleNamespace
 
 import pytest
-from sqlmodel import Session, SQLModel, create_engine
+from sqlmodel import Session
 
 from app.cache import get_cached, put_cached
 from app.commands import parse_callback
 from app.frozen_shelf_life import FRIDGE_DEFAULT_DAYS, resolve_storage_days
-from app.models import Household, PantryItem, User
+from app.models import PantryItem
 from app.pantry_service import move_to_storage
 from app.refine_service import ShelfLifeSearchResult
 from app.renderer import build_item_card_keyboard, render_item_line
@@ -32,20 +32,8 @@ class _StorageTimedStub:
 
 
 @pytest.fixture
-def session():
-    engine = create_engine("sqlite:///:memory:")
-    SQLModel.metadata.create_all(engine)
-    with Session(engine) as db:
-        hh = Household(created_at=datetime.now(UTC))
-        db.add(hh)
-        db.commit()
-        db.refresh(hh)
-        assert hh.id is not None
-        db.add(User(
-            telegram_id=1, chat_id=1, household_id=hh.id,
-            created_at=datetime.now(UTC),
-        ))
-        db.commit()
+def session(user_engine):
+    with Session(user_engine) as db:
         yield db
 
 
