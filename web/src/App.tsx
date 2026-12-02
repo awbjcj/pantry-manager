@@ -234,9 +234,7 @@ export function App() {
     document.title = t(locale, 'brand.name')
   }, [locale])
   useEffect(() => {
-    const controller = new AbortController()
     loadAccount().then(setData).catch(() => setError('error.loadAccount'))
-    return () => controller.abort()
   }, [])
   function openFeature(destination?: QuickAccess) {
     setWorkspaceEntry(previous => ({ command: destination === 'plan' ? 'plan_current' : destination ?? 'pantry', nonce: previous.nonce + 1 }))

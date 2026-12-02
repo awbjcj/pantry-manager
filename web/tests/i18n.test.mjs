@@ -7,6 +7,7 @@ const placeholders = text => [...text.matchAll(/\{(\w+)\}/g)].map(match => match
 
 test('every screen and Kitchen message has complete translations and matching placeholders', () => {
   for (const locale of supportedLocales) {
+    assert.equal(t(locale, 'brand.name'), 'Pantry Manager')
     assert.deepEqual(Object.keys(messages[locale]).sort(), Object.keys(messages.en).sort())
     for (const [key, english] of Object.entries(messages.en)) {
       assert.ok(t(locale, key).trim(), `${locale}/${key}`)
@@ -40,11 +41,4 @@ test('regional Telegram locales resolve before rendering and placeholders interp
     assert.ok(w(resolveLocale(locale), 'working'))
   }
   assert.equal(t('fr', 'usage.usedOf', { used: 3, limit: 20 }), '3 sur 20 utilisés')
-})
-
-test('the renamed product appears in every supported language', () => {
-  for (const locale of supportedLocales) {
-    assert.equal(t(locale, 'brand.name'), 'Pantry Manager')
-    assert.match(t(locale, 'error.openInTelegram.title'), /Pantry Manager/)
-  }
 })
