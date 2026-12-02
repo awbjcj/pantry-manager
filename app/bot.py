@@ -70,6 +70,7 @@ from app.handlers.meta import (
     COMMANDS as META_COMMANDS,
 )
 from app.handlers.meta import (
+    HELP_TOPICS,  # noqa: F401 - compatibility re-export
     _answer_shelf_life,  # noqa: F401 - compatibility re-export
     handle_help,  # noqa: F401 - compatibility re-export
     handle_llm,  # noqa: F401 - compatibility re-export
@@ -136,9 +137,6 @@ _request = handler_support.request
 
 
 HELP_TEXT = t("help.body", "en")
-
-
-HELP_TOPICS = ("pantry", "cook", "household", "settings")
 
 
 # Each handler group owns its command specs; the dispatcher only composes them.

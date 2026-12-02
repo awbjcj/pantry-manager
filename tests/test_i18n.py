@@ -47,6 +47,10 @@ def test_format_date_en_other_year_matches_legacy():
     assert format_date(date(2027, 6, 2), today=date(2026, 5, 28), lang="en") == "Jun 2 2027"
 
 
+def test_format_date_shows_the_year_when_january_is_only_days_away():
+    assert format_date(date(2027, 1, 5), today=date(2026, 12, 28), lang="en") == "Jan 5 2027"
+
+
 def test_format_date_zh_uses_localized_month():
     assert format_date(date(2026, 6, 2), today=date(2026, 5, 28), lang="zh") == "6月 2"
 
@@ -59,20 +63,9 @@ def _placeholders(template: str) -> set[str]:
     return {f for _, f, _, _ in string.Formatter().parse(template) if f}
 
 
-def test_every_key_has_english():
-    for key, variants in MESSAGES.items():
-        assert "en" in variants, f"missing en for {key}"
-
-
 def test_every_catalog_key_covers_all_supported_languages():
     for key, variants in MESSAGES.items():
         assert set(variants) == set(LANGS), f"incomplete translations for {key}"
-
-
-def test_translations_use_only_known_langs():
-    for key, variants in MESSAGES.items():
-        for lang in variants:
-            assert lang in LANGS, f"{key} has unknown lang {lang!r}"
 
 
 def test_translation_placeholders_match_english():
@@ -82,14 +75,18 @@ def test_translation_placeholders_match_english():
             assert _placeholders(template) == en_ph, f"{key}/{lang} placeholder mismatch"
 
 
-def test_help_mentions_every_registered_command_in_each_language():
-    from app.bot import _MESSAGE_COMMANDS
+@pytest.mark.parametrize("lang", LANGS)
+def test_full_help_and_cook_topics_list_their_commands(lang):
+    from app.bot import _MESSAGE_COMMANDS, HELP_TEXT
 
-    commands = [name for name, *_ in _MESSAGE_COMMANDS]
-    for lang in LANGS:
-        text = t("help.body", lang)
-        missing = [f"/{name}" for name in commands if f"/{name}" not in text]
-        assert missing == [], f"{lang} help missing commands: {missing}"
+    text = t("help.body", lang)
+    if lang == "en":
+        assert text == HELP_TEXT
+    missing = [name for name, *_ in _MESSAGE_COMMANDS if f"/{name}" not in text]
+    assert missing == []
+    cook = t("help.topic.cook", lang)
+    assert "/shopping" in cook and "/favorites" in cook
+    assert "/pantry" in t("help.topic.pantry", lang)
 
 
 def test_v48_card_keys_present_en():

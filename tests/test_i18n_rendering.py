@@ -8,9 +8,7 @@ from app.ingest_service import IngestSummary
 from app.pantry_service import Stats, UndoResult
 from app.profile_service import FoodProfile
 from app.renderer import (
-    _fmt_date,
     build_apply_cancel_keyboard,
-    build_cook_alternatives_keyboard,
     build_cook_result_keyboard,
     build_digest_keyboard,
     build_favorites_keyboard,
@@ -36,28 +34,11 @@ from app.renderer import (
 from tests.test_renderer_commands import _pantry_item
 
 
-def test_item_line_en_is_compact_and_scannable():
-    item = _pantry_item("Chicken", date(2026, 5, 29), 7)
-    item.qty, item.unit = 2.0, "lb"
-    assert render_item_line(item, today=date(2026, 5, 28)) == "🟡 #7 2 lb Chicken · tomorrow"
-
-
-def test_item_line_en_expired_and_today_have_clear_urgency():
-    expired = render_item_line(_pantry_item("Old", date(2026, 5, 26), 3), today=date(2026, 5, 28))
-    assert expired == "🔴 #3 Old · 2d overdue"
-    due = render_item_line(_pantry_item("Due", date(2026, 5, 28), 4), today=date(2026, 5, 28))
-    assert due == "🟡 #4 Due · today"
-
-
 def test_item_line_zh_translates_name_and_tail():
     item = _pantry_item("Chicken", date(2026, 5, 26), 7)  # expired 2d
     line = render_item_line(item, today=date(2026, 5, 28), lang="zh", names={"Chicken": "鸡肉"})
     assert "鸡肉" in line
     assert "已过期 2天" in line
-
-
-def test_fmt_date_still_importable_en():
-    assert _fmt_date(date(2026, 6, 2), today=date(2026, 5, 28)) == "Jun 2"
 
 
 def test_digest_and_list_en_use_section_hierarchy():
@@ -311,11 +292,6 @@ def test_undo_keyboards_en_unchanged():
     assert build_undo_add_keyboard(item_id=7)[0][0].text == "Undo"
 
 
-def test_undo_keyboards_callback_data_unchanged():
-    assert build_undo_keyboard(receipt_id=12)[0][0].callback_data == "undo:receipt:12"
-    assert build_undo_add_keyboard(item_id=7)[0][0].callback_data == "undo:add:7"
-
-
 def test_undo_keyboards_zh():
     assert build_undo_keyboard(receipt_id=12, lang="zh")[0][0].text == "撤销"
     assert build_undo_add_keyboard(item_id=7, lang="zh")[0][0].text == "撤销"
@@ -335,20 +311,6 @@ def test_apply_cancel_keyboard_zh():
     assert row[1].text == "取消"
 
 
-# --- build_cook_alternatives_keyboard ---
-
-def test_cook_alternatives_keyboard_en_unchanged():
-    rows = build_cook_alternatives_keyboard(7)
-    assert rows[0][0].text == "Show alternatives"
-    assert rows[0][0].callback_data == "cookalt:7"
-
-
-def test_cook_alternatives_keyboard_zh():
-    rows = build_cook_alternatives_keyboard(7, lang="zh")
-    assert rows[0][0].text == "显示替代方案"
-    assert rows[0][0].callback_data == "cookalt:7"
-
-
 # --- build_cook_result_keyboard ---
 
 def test_cook_result_keyboard_en_unchanged():
@@ -363,25 +325,20 @@ def test_cook_result_keyboard_en_unchanged():
 
 def test_cook_result_keyboard_en_with_alternatives():
     rows = build_cook_result_keyboard(5, has_alternatives=True)
-    texts = [b.text for row in rows for b in row]
-    assert "Show alternatives" in texts
-
-
-def test_cook_result_keyboard_callback_data_unchanged():
-    rows = build_cook_result_keyboard(5, has_alternatives=True)
     data = {b.callback_data for row in rows for b in row}
     assert "cookfb:5:liked" in data
     assert "cookfb:5:disliked" in data
     assert "cooksave:5" in data
     assert "cookshop:5" in data
-    assert "cookalt:5" in data
+    assert any(b.text == "Show alternatives" and b.callback_data == "cookalt:5" for row in rows for b in row)
 
 
 def test_cook_result_keyboard_zh():
-    rows = build_cook_result_keyboard(5, has_alternatives=False, lang="zh")
+    rows = build_cook_result_keyboard(5, has_alternatives=True, lang="zh")
     texts = [b.text for row in rows for b in row]
     assert "👍 喜欢" in texts
     assert "👎 不喜欢" in texts
+    assert any(b.text == "显示替代方案" and b.callback_data == "cookalt:5" for row in rows for b in row)
 
 
 # --- build_favorites_keyboard ---

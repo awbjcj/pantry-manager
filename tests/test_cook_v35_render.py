@@ -12,16 +12,6 @@ from app.renderer import (
 )
 
 
-def test_result_keyboard_has_feedback_save_shop_and_alternatives():
-    rows = build_cook_result_keyboard(7, has_alternatives=True)
-    data = [b.callback_data for row in rows for b in row]
-    assert "cookfb:7:liked" in data
-    assert "cookfb:7:disliked" in data
-    assert "cooksave:7" in data
-    assert "cookshop:7" in data
-    assert "cookalt:7" in data
-
-
 def test_result_keyboard_omits_alternatives_when_single():
     rows = build_cook_result_keyboard(7, has_alternatives=False)
     data = [b.callback_data for row in rows for b in row]

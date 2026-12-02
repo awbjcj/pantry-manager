@@ -8,40 +8,7 @@ from uuid import uuid4
 from sqlalchemy import DateTime, Index, UniqueConstraint
 from sqlmodel import Field, SQLModel
 
-Category = Literal[
-    "dairy", "produce", "meat", "seafood", "bakery",
-    "pantry", "frozen", "beverage", "other",
-]
-
-Status = Literal["active", "eaten", "tossed", "removed"]
-Storage = Literal["default", "fridge", "frozen"]
-ShelfLifeSource = Literal[
-    "cache",
-    "llm",
-    "manual_fallback",
-    "user_correction",
-    "websearch",
-    "frozen_foodkeeper",
-    "frozen_llm",
-    "frozen_default",
-    "fridge_foodkeeper",
-    "fridge_llm",
-    "fridge_default",
-]
-IngestShelfLifeSource = Literal["cache", "llm", "manual_fallback", "manual_user_hint"]
-CreatedVia = Literal["receipt", "manual"]
-PurchaseDateSource = Literal["receipt", "scan_fallback"]
 CacheSource = Literal["llm", "user_correction"]
-PendingActionType = Literal["correct", "add"]
-PendingStatus = Literal["pending", "applied", "cancelled", "expired", "stale"]
-CacheAction = Literal["move", "add_new", "leave"]
-CookStatus = Literal["collecting", "ready", "done", "cancelled", "expired"]
-CookFeedback = Literal["none", "liked", "disliked"]
-Role = Literal["owner", "member"]
-PlanTier = Literal["free", "family", "unlimited"]
-SubStatus = Literal["active", "past_due", "cancelled", "expired"]
-PaymentKind = Literal["subscription", "topup", "refund", "grant"]
-CookedSource = Literal["plan", "cook"]
 
 
 # Keep the existing SQLite timestamp contract when SQLModel changes its defaults.

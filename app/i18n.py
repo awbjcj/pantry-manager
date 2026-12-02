@@ -2001,12 +2001,6 @@ MESSAGES: dict[str, dict[str, str]] = {
         "fr": "voici le plan",
         "es": "aquí está el plan",
     },
-    "toast.nothing_due": {
-        "en": "nothing due",
-        "zh": "没有即将到期的项目",
-        "fr": "rien à échéance",
-        "es": "nada por vencer",
-    },
     "toast.undone": {
         "en": "undone",
         "zh": "已撤销",

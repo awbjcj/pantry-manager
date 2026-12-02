@@ -740,10 +740,6 @@ def build_nl_picker_keyboard(items, *, names=None) -> list[list[CallbackButton]]
     ]
 
 
-def build_cook_alternatives_keyboard(cook_id: int, lang: str = "en") -> list[list[CallbackButton]]:
-    return [[CallbackButton(text=t("btn.show_alternatives", lang), callback_data=f"cookalt:{cook_id}")]]
-
-
 #: (code, i18n key) pairs for the /cook purpose intake round, in display order.
 PURPOSE_OPTIONS = [
     ("use_it_up", "purpose.use_it_up"),
