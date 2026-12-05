@@ -142,7 +142,7 @@ def _validate_choice(
         raise ProviderModeError(f"unknown mode {mode!r}")
     if settings.credentials_for(provider, mode) is None:
         missing = (
-            f"SUB2API_BASE_URL + SUB2API_{provider.upper()}_TOKEN"
+            f"SUB2API_{provider.upper()}_BASE_URL (or SUB2API_BASE_URL) + SUB2API_{provider.upper()}_TOKEN"
             if mode == "subscription"
             else f"{provider.upper()}_API_KEY"
         )

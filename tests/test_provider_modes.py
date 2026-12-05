@@ -39,8 +39,11 @@ def _settings(**overrides) -> Settings:
         "GEMINI_API_KEY": None,
         "DEEPSEEK_API_KEY": None,
         "SUB2API_BASE_URL": None,
+        "SUB2API_ANTHROPIC_BASE_URL": None,
         "SUB2API_ANTHROPIC_TOKEN": None,
+        "SUB2API_OPENAI_BASE_URL": None,
         "SUB2API_OPENAI_TOKEN": None,
+        "SUB2API_GEMINI_BASE_URL": None,
         "SUB2API_GEMINI_TOKEN": None,
         "SUB2API_DEEPSEEK_TOKEN": None,
         "ENV": "dev",
@@ -225,6 +228,98 @@ def test_ingest_provider_resolves_from_subscription_only_credentials():
     )
     # Gemini leads _INGEST_PREFERENCE and is credentialled via the gateway.
     assert s.ingest_provider == "gemini"
+
+
+def test_per_provider_sub2api_base_urls_work_without_shared_url():
+    s = _settings(
+        LLM_PROVIDER="anthropic",
+        SUB2API_ANTHROPIC_BASE_URL="https://anthropic.gw.example",
+        SUB2API_ANTHROPIC_TOKEN="sub-a",
+        SUB2API_OPENAI_BASE_URL="https://openai.gw.example",
+        SUB2API_OPENAI_TOKEN="sub-o",
+        SUB2API_GEMINI_BASE_URL="https://gemini.gw.example",
+        SUB2API_GEMINI_TOKEN="sub-g",
+    )
+    for provider, expected_url, expected_token in (
+        ("anthropic", "https://anthropic.gw.example", "sub-a"),
+        ("openai", "https://openai.gw.example", "sub-o"),
+        ("gemini", "https://gemini.gw.example", "sub-g"),
+    ):
+        creds = s.credentials_for(provider, "subscription")
+        assert creds is not None
+        assert (creds.api_key, creds.base_url, creds.mode) == (
+            expected_token,
+            expected_url,
+            "subscription",
+        )
+        assert s.default_credential_mode(provider) == "subscription"
+
+
+def test_per_provider_sub2api_base_url_overrides_shared_fallback():
+    s = _settings(
+        LLM_PROVIDER="anthropic",
+        SUB2API_BASE_URL=GATEWAY,
+        SUB2API_ANTHROPIC_TOKEN="sub-a",
+        SUB2API_GEMINI_BASE_URL="https://gemini.gw.example",
+        SUB2API_GEMINI_TOKEN="sub-g",
+    )
+    anthropic_creds = s.credentials_for("anthropic", "subscription")
+    gemini_creds = s.credentials_for("gemini", "subscription")
+    assert anthropic_creds is not None and anthropic_creds.base_url == GATEWAY
+    assert gemini_creds is not None and gemini_creds.base_url == "https://gemini.gw.example"
+
+
+def test_per_provider_url_does_not_satisfy_another_providers_token():
+    with pytest.raises(ValueError, match="openai"):
+        _settings(
+            ANTHROPIC_API_KEY="a",
+            SUB2API_GEMINI_BASE_URL="https://gemini.gw.example",
+            SUB2API_GEMINI_TOKEN="sub-g",
+            SUB2API_OPENAI_TOKEN="sub-o",
+        )
+
+
+@pytest.mark.parametrize(
+    "var_name",
+    [
+        "SUB2API_ANTHROPIC_BASE_URL",
+        "SUB2API_OPENAI_BASE_URL",
+        "SUB2API_GEMINI_BASE_URL",
+    ],
+)
+@pytest.mark.parametrize(
+    "url",
+    ["gw.example", "http://gw.example", "https://user:pass@gw.example"],
+)
+def test_per_provider_gateway_url_validation(var_name, url):
+    with pytest.raises(ValueError, match=var_name):
+        _settings(ANTHROPIC_API_KEY="a", **{var_name: url})
+
+
+def test_build_llm_clients_wires_separate_sub2api_urls_and_tokens():
+    from bin.run import _build_llm_clients
+
+    s = _settings(
+        LLM_PROVIDER="anthropic",
+        SUB2API_ANTHROPIC_BASE_URL="https://anthropic.gw.example",
+        SUB2API_ANTHROPIC_TOKEN="sub-a",
+        SUB2API_OPENAI_BASE_URL="https://openai.gw.example",
+        SUB2API_OPENAI_TOKEN="sub-o",
+        SUB2API_GEMINI_BASE_URL="https://gemini.gw.example",
+        SUB2API_GEMINI_TOKEN="sub-g",
+    )
+    bundle = _build_llm_clients(s)
+
+    anthropic_sdk = cast(Any, bundle.text.for_provider("anthropic"))._sdk
+    openai_sdk = cast(Any, bundle.text.for_provider("openai"))._sdk
+    gemini_sdk = cast(Any, bundle.text.for_provider("gemini"))._caller._client
+
+    assert anthropic_sdk.api_key == "sub-a"
+    assert anthropic_sdk.base_url.host == "anthropic.gw.example"
+    assert openai_sdk.api_key == "sub-o"
+    assert openai_sdk.base_url.host == "openai.gw.example"
+    assert gemini_sdk._api_client.api_key == "sub-g"
+    assert gemini_sdk._api_client._http_options.base_url == "https://gemini.gw.example"
 
 
 # --------------------------------------------------------------------------- #

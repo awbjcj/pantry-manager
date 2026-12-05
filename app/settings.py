@@ -60,16 +60,25 @@ class Settings(BaseSettings):
     deepseek_base_url: str = Field(
         default="https://api.deepseek.com", alias="DEEPSEEK_BASE_URL"
     )
-    # sub2api: one gateway root shared by every provider, with a per-provider
-    # token that tells the gateway which upstream subscription to spend. A
-    # provider defaults to the gateway whenever its token is set (see
-    # ``default_credential_mode``); operators override that per provider at
+    # sub2api: shared fallback gateway root plus per-provider base URLs and
+    # tokens for Anthropic, OpenAI, and Gemini. A provider defaults to the
+    # gateway whenever its token and base URL (per-provider or shared) are set
+    # (see ``default_credential_mode``); operators override that per provider at
     # runtime through ``app.provider_mode_service``.
     sub2api_base_url: str | None = Field(default=None, alias="SUB2API_BASE_URL")
+    sub2api_anthropic_base_url: str | None = Field(
+        default=None, alias="SUB2API_ANTHROPIC_BASE_URL"
+    )
     sub2api_anthropic_token: str | None = Field(
         default=None, alias="SUB2API_ANTHROPIC_TOKEN"
     )
+    sub2api_openai_base_url: str | None = Field(
+        default=None, alias="SUB2API_OPENAI_BASE_URL"
+    )
     sub2api_openai_token: str | None = Field(default=None, alias="SUB2API_OPENAI_TOKEN")
+    sub2api_gemini_base_url: str | None = Field(
+        default=None, alias="SUB2API_GEMINI_BASE_URL"
+    )
     sub2api_gemini_token: str | None = Field(default=None, alias="SUB2API_GEMINI_TOKEN")
     sub2api_deepseek_token: str | None = Field(
         default=None, alias="SUB2API_DEEPSEEK_TOKEN"
@@ -139,30 +148,44 @@ class Settings(BaseSettings):
             raise ValueError("ALLOWED_TELEGRAM_USER_ID is required for private Telegram access")
         return self
 
+    def _validate_sub2api_url(self, env_name: str, url: str) -> None:
+        parsed = urlsplit(url)
+        is_dev_loopback = self.env == "dev" and parsed.hostname in {
+            "localhost",
+            "127.0.0.1",
+            "::1",
+        }
+        if not parsed.hostname or (
+            parsed.scheme != "https"
+            and not (parsed.scheme == "http" and is_dev_loopback)
+        ):
+            raise ValueError(
+                f"{env_name} must use HTTPS (development loopback may use HTTP)"
+            )
+        if parsed.username or parsed.password:
+            raise ValueError(f"{env_name} must not contain credentials")
+
     @model_validator(mode="after")
     def validate_sub2api(self) -> "Settings":
-        if self.sub2api_base_url:
-            parsed = urlsplit(self.sub2api_base_url)
-            is_dev_loopback = self.env == "dev" and parsed.hostname in {
-                "localhost",
-                "127.0.0.1",
-                "::1",
-            }
-            if not parsed.hostname or (
-                parsed.scheme != "https"
-                and not (parsed.scheme == "http" and is_dev_loopback)
-            ):
-                raise ValueError(
-                    "SUB2API_BASE_URL must use HTTPS (development loopback may use HTTP)"
-                )
-            if parsed.username or parsed.password:
-                raise ValueError("SUB2API_BASE_URL must not contain credentials")
-        orphans = [p for p in ALL_PROVIDERS if self._sub2api_token_for(p)]
-        if orphans and not self.sub2api_base_url:
+        for env_name, url in (
+            ("SUB2API_BASE_URL", self.sub2api_base_url),
+            ("SUB2API_ANTHROPIC_BASE_URL", self.sub2api_anthropic_base_url),
+            ("SUB2API_OPENAI_BASE_URL", self.sub2api_openai_base_url),
+            ("SUB2API_GEMINI_BASE_URL", self.sub2api_gemini_base_url),
+        ):
+            if url:
+                self._validate_sub2api_url(env_name, url)
+        orphans = [
+            p
+            for p in ALL_PROVIDERS
+            if self._sub2api_token_for(p) and not self._sub2api_base_url_for(p)
+        ]
+        if orphans:
             # A token with nowhere to send it would silently do nothing, and the
             # provider would quietly stay on its metered API. Fail at boot.
             raise ValueError(
-                "SUB2API_BASE_URL is required when any SUB2API_*_TOKEN is set "
+                "SUB2API_BASE_URL is required (or per-provider SUB2API_<PROVIDER>_BASE_URL) "
+                "when any SUB2API_*_TOKEN is set "
                 f"(tokens set for: {', '.join(orphans)})"
             )
         return self
@@ -183,6 +206,14 @@ class Settings(BaseSettings):
             "deepseek": self.sub2api_deepseek_token,
         }.get(provider)
 
+    def _sub2api_base_url_for(self, provider: str) -> str | None:
+        per_provider = {
+            "anthropic": self.sub2api_anthropic_base_url,
+            "openai": self.sub2api_openai_base_url,
+            "gemini": self.sub2api_gemini_base_url,
+        }.get(provider)
+        return per_provider or self.sub2api_base_url
+
     def credentials_for(
         self, provider: str, mode: CredentialMode
     ) -> ProviderCredentials | None:
@@ -194,13 +225,14 @@ class Settings(BaseSettings):
         """
         if mode == "subscription":
             token = self._sub2api_token_for(provider)
-            if not (self.sub2api_base_url and token):
+            base_url = self._sub2api_base_url_for(provider)
+            if not (base_url and token):
                 return None
             return ProviderCredentials(
                 provider=cast(Provider, provider),
                 mode="subscription",
                 api_key=token,
-                base_url=self.sub2api_base_url,
+                base_url=base_url,
             )
         key = self._api_key_for(provider)
         if not key:
@@ -239,7 +271,8 @@ class Settings(BaseSettings):
         if not self.has_credentials(self.llm_provider):
             raise ValueError(
                 f"{self.llm_provider.upper()}_API_KEY is required when "
-                f"LLM_PROVIDER={self.llm_provider} (or set SUB2API_BASE_URL "
+                f"LLM_PROVIDER={self.llm_provider} (or set "
+                f"SUB2API_{self.llm_provider.upper()}_BASE_URL / SUB2API_BASE_URL "
                 f"plus SUB2API_{self.llm_provider.upper()}_TOKEN)"
             )
         # An image-incapable default provider (e.g. deepseek) cannot read

@@ -212,9 +212,12 @@ GitHub Actions 独立运行 CI 检查。
 | `DEEPSEEK_API_KEY` | 使用 DeepSeek 时 | — | DeepSeek API 密钥。DeepSeek 仍无法读取小票照片，但现在支持原生网络搜索 |
 | `DEEPSEEK_MODEL` | 否 | `deepseek-v4-pro` | 用于文本和搜索任务的 DeepSeek 模型 |
 | `DEEPSEEK_BASE_URL` | 否 | `https://api.deepseek.com` | DeepSeek API 根 URL（兼容 OpenAI） |
-| `SUB2API_BASE_URL` | 否 | — | 共享 Sub2API 网关根地址；除 `ENV=dev` 中的回环 HTTP 外，必须使用 HTTPS |
+| `SUB2API_BASE_URL` | 否 | — | 共享回退 Sub2API 网关根地址；除 `ENV=dev` 中的回环 HTTP 外，必须使用 HTTPS |
+| `SUB2API_ANTHROPIC_BASE_URL` | 否 | — | 可选的 Anthropic 专用 Sub2API 网关根地址（覆盖 `SUB2API_BASE_URL`） |
 | `SUB2API_ANTHROPIC_TOKEN` | 否 | — | Anthropic 订阅路由令牌；设置后 Anthropic 默认使用订阅模式 |
+| `SUB2API_OPENAI_BASE_URL` | 否 | — | 可选的 OpenAI 专用 Sub2API 网关根地址（覆盖 `SUB2API_BASE_URL`） |
 | `SUB2API_OPENAI_TOKEN` | 否 | — | OpenAI 订阅路由令牌 |
+| `SUB2API_GEMINI_BASE_URL` | 否 | — | 可选的 Gemini 专用 Sub2API 网关根地址（覆盖 `SUB2API_BASE_URL`） |
 | `SUB2API_GEMINI_TOKEN` | 否 | — | Gemini 订阅路由令牌 |
 | `SUB2API_DEEPSEEK_TOKEN` | 否 | — | DeepSeek 订阅路由令牌 |
 | `SPOONACULAR_API_KEY` | 否 | — | 可选的 Spoonacular 密钥；未设置时，`/cook` 和 `/plan` 使用 TheMealDB 及配置的 LLM 菜谱源 |
