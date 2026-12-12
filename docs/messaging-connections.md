@@ -170,8 +170,9 @@ internal integer IDs, introduce independently generated IDs for new users, and
 backfill identities, conversations, and notification destinations. New Slack and
 WhatsApp users have no fabricated Telegram ID. Historical billing payloads and
 actor references remain unchanged. The application creates a pre-migration
-backup. Roll back database and application together after new messaging writes;
-the downgrade guard refuses to discard those identities and queues.
+backup. Restore database and application together after configuring managed
+connections or writing messaging data. Downgrade guards protect those connections,
+identities and queues even before the first message is sent.
 
 Implementation references: `app/application/context.py`, `app/messaging/`,
 `app/connection_admin.py`, and `tests/test_messaging*.py`.

@@ -72,6 +72,25 @@ async def test_catch_up_sends_missed_digest(session_factory):
     send.assert_awaited_once_with(1)
 
 
+@pytest.mark.parametrize("field,value", [
+    ("banned", True), ("membership_active", False), ("chat_id", None),
+])
+async def test_catch_up_skips_ineligible_recipients(session_factory, field, value):
+    with session_factory() as db:
+        user = db.get(User, 1)
+        assert user is not None
+        setattr(user, field, value)
+        db.commit()
+    send = AsyncMock()
+    count = await catch_up_missed_digests(
+        session_factory=session_factory,
+        send=send,
+        now_provider=lambda tz: datetime(2026, 7, 8, 9, 30, tzinfo=UTC),
+    )
+    assert count == 0
+    send.assert_not_awaited()
+
+
 @pytest.mark.asyncio
 async def test_catch_up_skips_before_digest_hour(session_factory):
     send = AsyncMock()

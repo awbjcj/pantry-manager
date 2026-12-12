@@ -121,6 +121,8 @@ async def handle_plan_callback(
             provider=user.llm_provider,
             now=now,
         )
+        # Finish any quota rollover before waiting for a recipe provider.
+        session.commit()
         source = (
             _plan_source(recipe_sources, clients, user)
             if decision.allowed

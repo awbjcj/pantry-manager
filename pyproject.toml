@@ -8,7 +8,7 @@ packages = ["app"]
 [project]
 name = "pantry-manager"
 version = "0.1.0"
-description = "Single-user grocery pantry + expiry-reminder Telegram bot"
+description = "Household pantry, receipt tracking, meal planning and expiry reminders"
 readme = "README.md"
 license = "MIT"
 requires-python = ">=3.12"
@@ -45,6 +45,7 @@ dev = [
 
 [tool.pytest.ini_options]
 asyncio_mode = "auto"
+asyncio_default_fixture_loop_scope = "function"
 testpaths = ["tests"]
 
 [tool.uv]

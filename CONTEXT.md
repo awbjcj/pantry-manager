@@ -7,7 +7,7 @@ Pantry Manager tracks groceries from receipt capture through expiry reminders.
 ## Language
 
 **Pantry Item**:
-A stock lot from one receipt line that is tracked and acted on as a whole.
+A stock lot tracked as a whole, whether entered manually or imported from a receipt.
 _Avoid_: Individual serving, partially consumed quantity
 
 **Pantry-Relevant Receipt Item**:
@@ -55,16 +55,16 @@ The date a pantry item entered its current non-default **Storage State** (`fridg
 _Avoid_: Purchase date, thaw date, freshness date
 
 **Shelf-Life Correction**:
-A user correction that fixes one pantry item's expiry and teaches that user's future estimates for the same normalized food.
+A user correction that fixes one pantry item's expiry and updates the household's estimate for that food and storage state.
 _Avoid_: One-off expiry edit
 
 ## Relationships
 
-- A **Pantry Item** comes from one receipt line.
+- A **Pantry Item** may come from a receipt or a manual entry.
 - A **Pantry-Relevant Receipt Item** becomes a **Pantry Item** when logged.
 - A **Purchase Date** is shared by the pantry-relevant receipt items from the same receipt.
 - Multiple **Pantry Items** can have the same normalized food name when they come from separate purchases.
-- A **Pantry Item** is consumed, tossed, or snoozed as a whole in v1.
+- A **Pantry Item** is consumed, tossed, or snoozed as a whole.
 - An **Active Pantry Item** may have reminders suppressed until a future date.
 - A **Snooze** does not change a pantry item's expiry date or shelf life.
 - A **Pantry Item** has one **Storage State**.
@@ -73,7 +73,7 @@ _Avoid_: One-off expiry edit
 - A **Storage Date** is the **Shelf-Life Origin** for a pantry item in `fridge` or `frozen` **Storage State**.
 - A **Chilled Pantry Item** may still be moved to `frozen`; the move resets its **Storage Date** and **Shelf Life**.
 - A **Shelf Life** determines a pantry item's expiry date from its **Shelf-Life Origin**.
-- A **Shelf-Life Correction** applies to one pantry item and that user's future pantry items with the same normalized food.
+- A **Shelf-Life Correction** applies to one pantry item and future items in the same household with the same normalized food and storage state.
 - A **Tossed Pantry Item** counts as waste; a **Removed Pantry Item** does not.
 
 ## Example dialogue
@@ -100,10 +100,10 @@ _Avoid_: One-off expiry edit
 > **Domain expert:** "No - that **Snooze** only delays reminders."
 
 > **Dev:** "When you correct milk to 10 days, is that 10 days from today?"
-> **Domain expert:** "No - that is the **Shelf Life**, counted from when the milk was purchased."
+> **Domain expert:** "No - count 10 days from the **Shelf-Life Origin**. Use the purchase date unless the milk has entered a new storage state."
 
 > **Dev:** "When you freeze chicken a week after buying it, is its freezer shelf life counted from the receipt?"
-> **Domain expert:** "No - the **Frozen Date** becomes the **Shelf-Life Origin**."
+> **Domain expert:** "No - the new **Storage Date** becomes the **Shelf-Life Origin**."
 
 > **Dev:** "If you correct strawberries once, should future strawberries use that value too?"
 > **Domain expert:** "Yes - a **Shelf-Life Correction** teaches the estimate for that normalized food."
@@ -111,12 +111,7 @@ _Avoid_: One-off expiry edit
 > **Dev:** "If an item was imported twice, should I mark it tossed?"
 > **Domain expert:** "No - make it a **Removed Pantry Item** so waste stats stay accurate."
 
-## Flagged ambiguities
+## Scope
 
-- Partial consumption of a **Pantry Item** is intentionally out of scope for v1.
+- Partial consumption of a **Pantry Item** is out of scope.
 - Receipt accounting and receipt-line archival are out of scope; only **Pantry-Relevant Receipt Items** are tracked.
-- Snoozing does not create a separate pantry item state; it temporarily suppresses reminders for an **Active Pantry Item**.
-- A **Snooze** does not extend **Shelf Life**.
-- Corrections use **Shelf Life** from the **Shelf-Life Origin**, not days remaining.
-- A **Shelf-Life Correction** is intentionally broader than a one-off expiry edit in v1.
-- **Tossed Pantry Item** is reserved for food waste; import cleanup uses **Removed Pantry Item**.

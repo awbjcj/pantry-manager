@@ -76,7 +76,7 @@ async def refine_receipt_items(
     updated: list[int] = []
     total_cost = 0
     saw_cost = False
-    for (item_id, _name, _category), result in zip(snapshots, results):
+    for (item_id, name, category), result in zip(snapshots, results):
         if result.cost_micros_usd is not None:
             total_cost += result.cost_micros_usd
             saw_cost = True
@@ -87,9 +87,14 @@ async def refine_receipt_items(
         if item is None:
             continue
         session.refresh(item)            # pick up any change committed during the await
-        # A storage move keeps the item active, but invalidates the fresh-food
-        # search result and gives it a new shelf-life origin and duration.
-        if item.storage != DEFAULT or not is_untouched(item):
+        # A rename or category correction leaves the item active, but the
+        # search describes the old food and must not populate the new cache key.
+        if (
+            item.household_id != household_id
+            or item.storage != DEFAULT
+            or not is_untouched(item)
+            or (item.raw_name, item.category) != (name, category)
+        ):
             continue
         item.shelf_life_days = days
         item.shelf_life_source = "websearch"

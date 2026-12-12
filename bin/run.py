@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import os
 import subprocess
 import sys
 from collections.abc import Mapping
@@ -460,8 +461,8 @@ async def _amain(settings: Settings) -> None:
         subprocess.run,
         [sys.executable, "-m", "alembic", "upgrade", "head"],
         env={
+            **os.environ,
             "DATABASE_PATH": settings.database_path,
-            **{key: value for key, value in __import__("os").environ.items()},
         },
         capture_output=True,
         text=True,
@@ -517,7 +518,7 @@ async def _amain(settings: Settings) -> None:
         log.info("provider_modes_applied", extra={"modes": dict(new_modes)})
 
     # Per-provider model names so the log reflects the configured provider
-    # (deepseek is text-only, hence "n/a" for image).
+    # (DeepSeek has no receipt image client).
     _image_models = {
         "anthropic": settings.anthropic_model,
         "openai": settings.openai_model,

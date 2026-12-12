@@ -14,7 +14,7 @@
 
 有两点需要注意：
 
-- `dev` 会被 CI 强制推送。更新本地克隆请使用 `git pull --rebase`（或 `git fetch && git reset --hard origin/dev`），不要使用普通合并。
+- CI 可能会改写 `dev` 的历史。先运行 `git status` 并保存本地改动，再用 `git pull --rebase` 更新本地 `dev`。
 - 同步推送使用 `GITHUB_TOKEN`，按设计不会触发后续的 push 工作流，因此不会额外启动一次 Dev CI。同步工作流会在推送前运行相同的 lint 和测试检查，确保 `dev` 上的新改动与 `master` 热修复组合后也能通过。
 
 如果变基发生冲突，工作流会中止并明确报错，而不会自行猜测。请手工解决：

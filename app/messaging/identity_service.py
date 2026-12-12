@@ -12,6 +12,7 @@ from sqlmodel import Session, col, select
 
 from app.household_service import provision_solo_household
 from app.messaging.contracts import ActorRef, ConversationRef, ErrorCode, MessagingError
+from app.messaging.queue_service import save_delivery_status
 from app.models import (
     ConversationBinding,
     ExternalIdentity,
@@ -266,7 +267,7 @@ def revoke_membership(session: Session, user: User) -> None:
         )
     ).all():
         row.status, row.error_code = "suppressed", "FORBIDDEN"
-        session.add(row)
+        save_delivery_status(session, row)
 
 
 def create_link(session: Session, *, user: User, actor: ActorRef, now: datetime) -> str:

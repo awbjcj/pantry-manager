@@ -1,10 +1,8 @@
 """Meal-plan orchestrator (v5.2): gather -> compose -> fetch-with-allocation -> persist.
 
-Deterministic Python owns the pipeline; the only LLM step is the WeekComposer
-(app/week_composer.py), and its failure degrades to heuristic_compose so /plan
-always answers. Day N is planned against the pantry pool minus what days
-1..N-1 consumed, so expiring items are cooked early and the aggregated
-shopping list is correct by construction.
+WeekComposer falls back to heuristic composition. Each day searches the
+configured recipe sources, which can include an LLM fallback. Reserve
+ingredients used by earlier days and check expiry against the meal date.
 """
 
 from __future__ import annotations
@@ -14,7 +12,8 @@ import logging
 from collections.abc import Sequence
 from datetime import date, datetime, timedelta
 
-from sqlmodel import Session, select
+from sqlalchemy import update
+from sqlmodel import Session, col, select
 
 from app.cook.affinity import affinity, list_recent_signals, steering_summary
 from app.cook.logic import (
@@ -58,16 +57,17 @@ def tonight_entry(
     ).first()
 
 
-def cancel_active_plans(session: Session, *, household_id: int) -> int:
-    rows = session.exec(
-        select(MealPlan).where(
-            MealPlan.household_id == household_id, MealPlan.status == "active"
+def cancel_active_plans(session: Session, *, household_id: int, commit: bool = True) -> int:
+    rows = session.execute(
+        update(MealPlan)
+        .where(
+            col(MealPlan.household_id) == household_id, col(MealPlan.status) == "active"
         )
+        .values(status="cancelled")
+        .returning(col(MealPlan.id))
     ).all()
-    for row in rows:
-        row.status = "cancelled"
-        session.add(row)
-    session.commit()
+    if commit:
+        session.commit()
     return len(rows)
 
 
@@ -222,7 +222,6 @@ async def build_plan(
         log.warning("plan_composer_failed", extra={"error_class": type(exc).__name__})
         specs = heuristic_compose(pantry=pantry, profile=profile, days=days)
 
-    cancel_active_plans(session, household_id=household_id)
     plan = MealPlan(
         household_id=household_id,
         start_date=today,
@@ -230,18 +229,16 @@ async def build_plan(
         chat_id=chat_id,
         created_at=created_at,
     )
-    session.add(plan)
-    session.commit()
-    session.refresh(plan)
-    assert plan.id is not None
 
     pool = sorted(pantry, key=lambda pair: pair[1])  # (name, days_left), expiring first
     taken_ids: set[str] = set()
-    entries: list[MealPlanEntry] = []
+    meals: list[tuple[DaySpec, ScoredCandidate, list[str]]] = []
     signals = list_recent_signals(session, household_id=household_id)
     preferences = build_preference_profile(session, household_id=household_id)
     cooks = list_recent_cooks(session, household_id=household_id, today=today)
     for spec in specs[:days]:
+        # An item is usable through its expiry date, including the meal that day.
+        pool = [pair for pair in pool if pair[1] >= spec.day_index]
         pool_names = [name for name, _ in pool]
         include = [f for f in spec.feature_items if normalize(f) in pool_names]
         if not include:
@@ -257,7 +254,7 @@ async def build_plan(
             steering=steering_summary(signals, preferences=preferences) or None,
         )
         cost += day_cost or 0
-        urgent = [n for n, d in pool if d <= URGENT_DAYS]
+        urgent = [n for n, d in pool if d - spec.day_index <= URGENT_DAYS]
         candidate = _pick(
             sourced,
             exclusions=profile.exclusions,
@@ -280,7 +277,24 @@ async def build_plan(
             pantry_normalized=pool_names,
         )
         pool = [pair for pair in pool if pair[0] not in recipe_norm]
-        entries.append(
+        meals.append((spec, candidate, gap))
+        if cost > cost_ceiling_micros:
+            log.warning("plan_cost_ceiling", extra={"household_id": household_id})
+            break
+
+    plan.cost_micros_usd = cost
+    if not meals:
+        return plan, []
+
+    # Publish only usable plans. Do all network work before taking SQLite's
+    # write lock, then retire the previous plan and insert its replacement once.
+    try:
+        cancel_active_plans(session, household_id=household_id, commit=False)
+        plan.status = "active"
+        session.add(plan)
+        session.flush()
+        assert plan.id is not None
+        entries = [
             MealPlanEntry(
                 plan_id=plan.id,
                 day_index=spec.day_index,
@@ -289,17 +303,13 @@ async def build_plan(
                 spec_json=spec.model_dump_json(),
                 shopping_json=json.dumps(gap),
             )
-        )
-        if cost > cost_ceiling_micros:
-            log.warning("plan_cost_ceiling", extra={"plan_id": plan.id})
-            break
-
-    plan.status = "active"
-    plan.cost_micros_usd = cost
-    session.add(plan)
-    for entry in entries:
-        session.add(entry)
-    session.commit()
+            for spec, candidate, gap in meals
+        ]
+        session.add_all(entries)
+        session.commit()
+    except Exception:
+        session.rollback()
+        raise
     session.refresh(plan)
     for entry in entries:
         session.refresh(entry)
@@ -321,25 +331,32 @@ async def swap_day(
         select(MealPlanEntry).where(MealPlanEntry.plan_id == plan.id)
     ).all()
     taken_ids: set[str] = set()
+    allocated: set[str] = set()
     for e in siblings:
         if e.id == entry.id:
             continue
-        ext_id = ScoredCandidate.model_validate_json(e.recipe_json).external_id
-        if ext_id is not None:
-            taken_ids.add(ext_id)
+        sibling = ScoredCandidate.model_validate_json(e.recipe_json)
+        if sibling.external_id is not None:
+            taken_ids.add(sibling.external_id)
+        # Past meals are reflected in today's active stock. Reserving them
+        # again would hide items restocked since those meals.
+        if today <= e.date < entry.date:
+            allocated.update(normalize(i.name) for i in sibling.recipe.ingredients)
     current = ScoredCandidate.model_validate_json(entry.recipe_json)
     if current.external_id:
         taken_ids.add(current.external_id)
 
-    entry.search_offset += PLAN_PAGE
+    next_offset = entry.search_offset + PLAN_PAGE
+    meal_date = max(today, entry.date)
     pantry = [
-        (i.normalized_name, (i.expires_on - today).days)
+        (i.normalized_name, (i.expires_on - meal_date).days)
         for i in list_active(
             session, household_id=plan.household_id, f=ListFilter.default(), today=today
         )
-        if i.expires_on >= today
+        if i.expires_on >= meal_date and i.normalized_name not in allocated
     ]
-    include = [f for f in spec.feature_items if normalize(f) in {n for n, _ in pantry}]
+    pantry_names = {name for name, _ in pantry}
+    include = [f for f in spec.feature_items if normalize(f) in pantry_names]
     remaining = max(0, cost_ceiling_micros - (plan.cost_micros_usd or 0))
     signals = list_recent_signals(session, household_id=plan.household_id)
     preferences = build_preference_profile(session, household_id=plan.household_id)
@@ -349,10 +366,11 @@ async def swap_day(
         spec=spec,
         include=include or [n for n, _ in pantry][:2],
         profile=profile,
-        offset=entry.search_offset,
+        offset=next_offset,
         remaining_cost_micros=remaining,
         steering=steering_summary(signals, preferences=preferences) or None,
     )
+    entry.search_offset = next_offset
     plan.cost_micros_usd = (plan.cost_micros_usd or 0) + (cost or 0)
     urgent = [n for n, d in pantry if d <= URGENT_DAYS]
     candidate = _pick(

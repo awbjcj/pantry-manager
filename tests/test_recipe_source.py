@@ -455,7 +455,21 @@ async def test_llm_recipe_source_omits_household_taste_when_no_steering():
 
 
 @pytest.mark.asyncio
-async def test_llm_recipe_source_budget_stops_before_nutrition():
+async def test_llm_recipe_source_skips_paid_calls_when_budget_exhausted():
+    recipe = _FakeRecipeLLM()
+    nutrition = _FakeNutritionLLM()
+    source = LlmRecipeSource(recipe_llm=recipe, nutrition_llm=nutrition)
+    recipes, cost = await source.search(
+        RecipeCriteria(include_ingredients=["carrot"], purpose=Purpose.SURPRISE),
+        remaining_cost_micros=0,
+    )
+    assert recipes == [] and cost is None
+    assert recipe.calls == nutrition.calls == []
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("budget", [999, 1000])
+async def test_llm_recipe_source_budget_stops_before_nutrition(budget):
     nutrition = _FakeNutritionLLM()
     source = LlmRecipeSource(
         recipe_llm=_FakeRecipeLLM(),
@@ -464,7 +478,7 @@ async def test_llm_recipe_source_budget_stops_before_nutrition():
 
     recipes, cost = await source.search(
         RecipeCriteria(include_ingredients=["carrot"], purpose=Purpose.SURPRISE),
-        remaining_cost_micros=999,
+        remaining_cost_micros=budget,
     )
 
     assert recipes == []

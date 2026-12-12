@@ -279,13 +279,12 @@ class NameTranslation(SQLModel, table=True):
 
 
 class HouseholdInvite(SQLModel, table=True):
-    # A single-use, time-limited token that lets a new Telegram user join an
-    # existing household. Redeeming links the new user to ``household_id`` and
-    # stamps ``redeemed_by``/``redeemed_at`` so the token cannot be reused.
+    # Expiry and max_uses govern redemption. redeemed_by and redeemed_at
+    # describe the latest redemption, including for reusable invites.
     id: int | None = Field(default=None, primary_key=True)
     household_id: int = Field(foreign_key="household.id", index=True)
     token: str = Field(index=True, unique=True)
-    created_by: int  # telegram_id of the inviting member
+    created_by: int  # Internal User.id of the inviting member
     created_at: datetime = Field(sa_type=DateTime(timezone=False))
     expires_at: datetime = Field(sa_type=DateTime(timezone=False))
     # None = unlimited redemptions until expiry. Default is None (not 1) so an
@@ -293,7 +292,7 @@ class HouseholdInvite(SQLModel, table=True):
     # coerce None back to 1. create_invite always passes max_uses explicitly.
     max_uses: int | None = None
     uses: int = 0  # redemptions so far
-    redeemed_by: int | None = None  # telegram_id of the last joiner; None = unused
+    redeemed_by: int | None = None  # User.id of the last joiner; None = unused
     redeemed_at: datetime | None = Field(default=None, sa_type=DateTime(timezone=False))
 
 

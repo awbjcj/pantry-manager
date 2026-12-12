@@ -280,6 +280,7 @@ async def move_to_storage(
     pantry_item = _load_owned(session, household_id=household_id, item_id=item_id)
     if pantry_item.status != "active" or not can_move_to(pantry_item.storage, state):
         return MutationResult(applied=False, was_already=True)
+    original_name = (pantry_item.normalized_name, pantry_item.raw_name)
     decision = await resolve_storage_days(
         session,
         household_id=household_id,
@@ -288,6 +289,17 @@ async def move_to_storage(
         food_name=pantry_item.raw_name,
         search=search,
     )
+    # A search can outlive a rename, another storage move or a terminal action.
+    # Re-read before applying its duration so a late reply cannot thaw an item.
+    session.refresh(pantry_item)
+    if (
+        pantry_item.household_id != household_id
+        or pantry_item.status != "active"
+        or not can_move_to(pantry_item.storage, state)
+        or (pantry_item.normalized_name, pantry_item.raw_name) != original_name
+    ):
+        session.rollback()
+        return MutationResult(applied=False, was_already=True)
     pantry_item.storage = state
     pantry_item.stored_on = today
     pantry_item.shelf_life_days = decision.days

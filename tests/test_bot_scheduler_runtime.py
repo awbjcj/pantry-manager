@@ -1,3 +1,5 @@
+import sqlite3
+from contextlib import closing
 from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
 from unittest.mock import AsyncMock, MagicMock
@@ -515,22 +517,46 @@ async def test_send_digest_once(session):
 
 def test_backup_helper(tmp_path, monkeypatch):
     db = tmp_path / "f.db"
-    db.write_bytes(b"sqlite-bytes")
-    backup = pre_migration_backup(str(db), keep=5)
-    assert backup is not None and Path(backup).read_bytes() == b"sqlite-bytes"
-    assert pre_migration_backup(str(tmp_path / "missing.db"), keep=5) is None
+    assert pre_migration_backup(str(db), keep=5) is None
+    with closing(sqlite3.connect(db)) as writer:
+        writer.execute("PRAGMA journal_mode=WAL")
+        writer.execute("PRAGMA wal_autocheckpoint=0")
+        writer.execute("CREATE TABLE items (id INTEGER)")
+        writer.commit()
+        writer.execute("PRAGMA wal_checkpoint(TRUNCATE)")
+        for idx in range(4):
+            writer.execute("INSERT INTO items VALUES (?)", (idx,))
+            writer.commit()
+            backup = pre_migration_backup(str(db), keep=3)
+            assert backup is not None
+            with closing(sqlite3.connect(backup)) as snapshot:
+                assert snapshot.execute("SELECT MAX(id) FROM items").fetchone() == (idx,)
 
-    for idx in range(4):
-        db.write_bytes(f"v{idx}".encode())
-        pre_migration_backup(str(db), keep=3)
-    assert len(sorted(tmp_path.glob("f.db.backup-*"))) == 3
+    backups = sorted(tmp_path.glob("f.db.backup-*"))
+    assert len(backups) == 3
 
     def boom(*args, **kwargs):
         raise OSError("disk full")
 
-    monkeypatch.setattr("shutil.copy2", boom)
+    monkeypatch.setattr("sqlite3.connect", boom)
     with pytest.raises(BackupError):
         pre_migration_backup(str(db), keep=3)
+    assert sorted(tmp_path.glob("f.db.backup-*")) == backups
+
+
+def test_backup_rotation_only_matches_this_database(tmp_path):
+    db = tmp_path / "pantry[1].db"
+    with closing(sqlite3.connect(db)) as conn:
+        conn.execute("CREATE TABLE items (id INTEGER)")
+    other = tmp_path / "pantry1.db.backup-20250101T000000000000"
+    other.touch()
+    manual = tmp_path / "pantry[1].db.backup-manual"
+    manual.touch()
+    first = pre_migration_backup(str(db), keep=1)
+    second = pre_migration_backup(str(db), keep=1)
+    assert first and not Path(first).exists()
+    assert second and Path(second).exists()
+    assert other.exists() and manual.exists()
 
 
 def test_runtime_imports_parse():

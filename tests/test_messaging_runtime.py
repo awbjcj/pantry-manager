@@ -22,7 +22,9 @@ from app.messaging.adapters.whatsapp import WhatsAppAdapter
 from app.messaging.bootstrap import import_legacy, verify_legacy
 from app.messaging.contracts import (
     ChatMessage,
+    ConversationRef,
     DeliveryRequest,
+    DigestNotice,
     DownloadedImage,
     ErrorCode,
     ImageReceived,
@@ -34,8 +36,9 @@ from app.messaging.identity_service import (
     revoke_membership,
     select_destination,
 )
-from app.messaging.queue_service import enqueue
+from app.messaging.queue_service import enqueue, recover_interrupted
 from app.models import (
+    ConversationBinding,
     DigestRun,
     MessagingConnection,
     MessagingInbox,
@@ -43,12 +46,28 @@ from app.models import (
     NotificationDestination,
     PantryItem,
     Receipt,
+    Subscription,
     User,
 )
 from app.scheduler import send_digest_once
 from tests.fakes import FakeLLMClient
 from tests.test_messaging import NOW, event, member
 from tests.test_messaging import state as state  # noqa: PLC0414 - import pytest fixture
+
+
+async def test_repeated_bind_keeps_the_same_household(state):
+    owner = member(state)
+    member(state, event(user="U2", channel="D2"))
+    shared = ConversationRef(connection_id="s", external_conversation_id="C1", kind="shared")
+    for key, user in enumerate(("U1", "U1", "U2")):
+        request = event("/bind", user=user, channel="C1", key=str(key))
+        await state.process(
+            request.model_copy(update={"conversation": shared}), operation=f"bind-{key}"
+        )
+        with state.session_factory() as session:
+            binding = session.get(ConversationBinding, ("s", "C1"))
+            assert binding is not None and binding.household_id == owner.household_id
+            assert binding.bound_by_user_id == owner.id
 
 
 @pytest.mark.asyncio
@@ -307,6 +326,81 @@ async def test_legacy_import_preserves_linked_accounts_reminder_choice(
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "tier,lang,expected_plan,limits",
+    [
+        ("family", "en", "free", ("0/5", "0/30")),
+        ("unlimited", "en", "unlimited", ("0/∞",)),
+        ("unlimited", "fr", "Illimité", ("0/∞",)),
+    ],
+)
+async def test_quota_uses_effective_tier_and_rendered_limits(
+    state, tier, lang, expected_plan, limits
+):
+    user = member(state)
+    with state.session_factory() as session:
+        account = session.get(User, user.id)
+        assert account is not None
+        account.lang = lang
+        sub = session.get(Subscription, user.household_id)
+        assert sub is not None
+        sub.tier = tier
+        sub.period_end = NOW.replace(tzinfo=None)
+        session.commit()
+    await state.process(event("/quota"), operation="quota")
+    with state.session_factory() as session:
+        row = session.exec(select(MessagingOutbox)).one()
+        text = json.loads(row.request_json)["content"]["text"]
+    assert expected_plan in text and "None" not in text
+    assert all(limit in text for limit in limits)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "scenario,expected",
+    [
+        ("opted_out", "suppressed"),
+        ("disabled", "suppressed"),
+        ("revoked", "suppressed"),
+        ("interrupted", "unknown"),
+    ],
+)
+async def test_digest_tracks_delivery_even_when_no_adapter_runs(state, scenario, expected):
+    user = member(state)
+    with state.session_factory() as session:
+        row = enqueue(
+            session,
+            DeliveryRequest(
+                delivery_key=f"digest:{user.id}:{NOW.date()}",
+                conversation=event().conversation,
+                content=DigestNotice(
+                    localized_message=ChatMessage(text="Due"), due_count=1, language="en"
+                ),
+            ),
+            user=user,
+            now=NOW,
+        )
+        key = row.id
+        session.add(
+            DigestRun(
+                user_id=user.id, local_date=NOW.date(), delivery_id=key, status="prepared"
+            )
+        )
+        if scenario == "disabled":
+            session.get(MessagingConnection, "s").enabled = False
+        elif scenario == "revoked":
+            revoke_membership(session, session.get(User, user.id))
+        elif scenario == "interrupted":
+            row.status = "sending"
+            recover_interrupted(session, now=NOW)
+        session.commit()
+    await state.send_one(key)
+    with state.session_factory() as session:
+        assert session.get(MessagingOutbox, key).status == expected
+        assert session.get(DigestRun, (user.id, NOW.date())).status == expected
+
+
+@pytest.mark.asyncio
 async def test_sender_rate_limit_retries_but_unknown_is_terminal(state, monkeypatch):
     with state.session_factory() as session:
         row = enqueue(
@@ -424,12 +518,13 @@ async def test_whatsapp_checks_approved_template_shape():
 
 
 @pytest.mark.asyncio
-async def test_slack_oauth_state_is_session_bound_and_single_use(state):
+async def test_slack_oauth_state_is_session_bound_and_single_use(state, tmp_path):
     from urllib.parse import parse_qs, urlsplit
 
     from app.connection_admin import SCOPES
     from app.messaging.identity_service import token_hash
     from app.models import ConnectionAdminSession
+    from app.webapp import build_web_app
 
     with state.session_factory() as session:
         row = session.get(MessagingConnection, "s")
@@ -473,8 +568,16 @@ async def test_slack_oauth_state_is_session_bound_and_single_use(state):
 
     async with httpx.AsyncClient(transport=httpx.MockTransport(exchange)) as http:
         state.http = http
-        app = web.Application()
-        register_connection_routes(app, state)
+        app = build_web_app(
+            session_factory=state.session_factory,
+            bot_token="",
+            payments=None,
+            billing_enabled=False,
+            available_providers=(),
+            bot_username=None,
+            static_dir=tmp_path / "no-assets",
+            messaging_runtime=state,
+        )
         async with TestClient(TestServer(app)) as client:
             headers = {
                 "Cookie": "fm_connections=session-one",
@@ -501,6 +604,9 @@ async def test_slack_oauth_state_is_session_bound_and_single_use(state):
                 callback, headers=headers, allow_redirects=False
             )
             assert response.status == 302
+            assert response.headers["Location"] == "/admin/connections"
+            assert response.headers["Cache-Control"] == "no-store"
+            assert response.headers["Referrer-Policy"] == "no-referrer"
             assert "never-return-this" not in await response.text()
             assert len(calls) == 1
             assert (

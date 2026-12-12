@@ -35,6 +35,12 @@ def test_resolve_rejects_low_confidence():
     assert resolve_search_days(r) is None
 
 
+@pytest.mark.parametrize("confidence", [float("nan"), float("inf"), 1.01])
+def test_resolve_rejects_invalid_confidence(confidence):
+    result = ShelfLifeSearchResult(days=14, confidence=confidence, cost_micros_usd=500)
+    assert resolve_search_days(result) is None
+
+
 def test_resolve_rejects_out_of_range_or_missing():
     assert (
         resolve_search_days(
@@ -227,6 +233,28 @@ async def test_refine_preserves_storage_change_during_search(sqlite_db_path, sta
         assert result.total_cost_micros == 100
     finally:
         engine.dispose()
+
+
+@pytest.mark.asyncio
+async def test_refine_does_not_apply_search_for_original_name_after_correction(session):
+    item = _item(session, "Kefir", days=7)
+    assert item.id is not None
+
+    class RenamingSearch:
+        async def lookup_shelf_life(self, *, name, category):
+            item.raw_name, item.normalized_name = "Yogurt", "yogurt"
+            session.commit()
+            return ShelfLifeSearchResult(days=14, confidence=0.95, cost_micros_usd=100)
+
+    result = await refine_receipt_items(
+        session, RenamingSearch(), household_id=1, item_ids=[item.id],
+        today=date(2026, 5, 28),
+    )
+
+    assert result.updated_ids == []
+    assert result.total_cost_micros == 100
+    assert item.shelf_life_days == 7
+    assert get_cached(session, 1, "yogurt") is None
 
 
 @pytest.mark.asyncio

@@ -1,8 +1,6 @@
 """Convert raw LLM item names to canonical cache keys.
 
-TODO(user): tune the rules in `normalize()` and seed `ALIASES`. See
-spec §10 - this function determines cache hit rate over time. Examples
-to honor:
+Changes affect pantry matching, ingredient exclusions and existing cache keys.
 
   - lowercase + collapse whitespace
   - strip trailing size/qty suffixes (`1 gal`, `12 oz`, `6 ct`, `dozen`)
@@ -15,9 +13,7 @@ to honor:
 
 import re
 
-ALIASES: dict[str, str] = {
-    # TODO(user): seed from your typical receipt vocabulary.
-}
+ALIASES: dict[str, str] = {}
 
 _ADJECTIVES_TO_STRIP = {
     "organic", "fresh", "large", "small", "medium",
@@ -39,8 +35,5 @@ def normalize(raw: str) -> str:
         if without_suffix == normalized:
             break
         normalized = without_suffix
-    tokens = [t for t in re.split(r"\s+", normalized) if t]
-    tokens = [t for t in tokens if t not in _ADJECTIVES_TO_STRIP]
-    normalized = " ".join(tokens)
-    normalized = re.sub(r"\s+", " ", normalized).strip()
+    normalized = " ".join(t for t in normalized.split() if t not in _ADJECTIVES_TO_STRIP)
     return ALIASES.get(normalized, normalized)

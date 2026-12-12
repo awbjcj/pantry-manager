@@ -33,8 +33,8 @@ A validation failure leaves remote `dev` unchanged. Steady state is `master` bei
 
 Two consequences worth knowing:
 
-- `dev` is force-pushed by CI. Update local clones with `git pull --rebase`
-  (or `git fetch && git reset --hard origin/dev`), not a plain merge.
+- CI can rewrite `dev`. Check `git status` and preserve local work before
+  updating your local `dev` with `git pull --rebase`.
 - The sync push uses `GITHUB_TOKEN`, which by design does not trigger further
   push workflows, so Dev CI does not start a separate run on the synced commits.
   The sync workflow runs the same lint and test checks before publishing them;

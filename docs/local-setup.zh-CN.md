@@ -8,24 +8,24 @@
 
 ## 1. 创建 Telegram 机器人
 
-1. 在 Telegram 中打开 `@BotFather` 并运行 `/newbot`。
-2. 将机器人令牌复制到 `.env` 中的 `TELEGRAM_BOT_TOKEN`。
-3. 从 `@userinfobot` 获取你的 Telegram 数字 ID，并填入 `ALLOWED_TELEGRAM_USER_ID`。
-4. 填入 Anthropic、OpenAI 或 Gemini 的密钥，让机器人能看懂小票照片。DeepSeek 可以处理文字和搜索。要用 DeepSeek，也请设置一个能看照片的服务。
-
-编辑前，先将 `.env.example` 复制为 `.env`：
+先创建 `.env`。已有该文件时，请保留原配置。
 
 ```powershell
 # Windows PowerShell
-Copy-Item .env.example .env
+if (-not (Test-Path -LiteralPath .env)) { Copy-Item .env.example .env }
 ```
 
 ```bash
 # macOS 或 Linux
-cp .env.example .env
+if [ ! -e .env ]; then cp .env.example .env; fi
 ```
 
 请把 `.env` 留在自己电脑上。里面有机器人令牌和 AI 服务密钥。
+
+1. 在 Telegram 中打开 `@BotFather` 并运行 `/newbot`。
+2. 将机器人令牌复制到 `.env` 中的 `TELEGRAM_BOT_TOKEN`。
+3. 从 `@userinfobot` 获取你的 Telegram 数字 ID，并填入 `ALLOWED_TELEGRAM_USER_ID`。
+4. 填入 Anthropic、OpenAI 或 Gemini 的密钥，让机器人能看懂小票照片。DeepSeek 可以处理文字和搜索。要用 DeepSeek，也请设置一个能看照片的服务。
 
 ## 2. 以原生方式启动全部组件
 

@@ -52,6 +52,13 @@ COOKIE = "fm_connections"
 SCOPES = "chat:write,files:read,im:history,mpim:history,channels:history,groups:history,app_mentions:read,commands"
 
 
+CONNECTION_HEADERS = {
+    "Cache-Control": "no-store",
+    "Referrer-Policy": "no-referrer",
+    "X-Content-Type-Options": "nosniff",
+}
+
+
 @web.middleware
 async def connection_errors(request, handler):
     if not request.path.startswith(("/admin/", "/hooks/")):
@@ -75,7 +82,8 @@ async def connection_errors(request, handler):
             {"error": {"code": "INVALID_INPUT", "message": "Invalid request fields"}},
             status=400,
         )
-    except web.HTTPException:
+    except web.HTTPException as exc:
+        exc.headers.update(CONNECTION_HEADERS)
         raise
     except Exception:  # noqa: BLE001 - redact provider and credential details
         # Never expose provider responses, credentials, callback URLs, or tokens.
@@ -88,13 +96,7 @@ async def connection_errors(request, handler):
             },
             status=503,
         )
-    response.headers.update(
-        {
-            "Cache-Control": "no-store",
-            "Referrer-Policy": "no-referrer",
-            "X-Content-Type-Options": "nosniff",
-        }
-    )
+    response.headers.update(CONNECTION_HEADERS)
     return response
 
 
@@ -685,7 +687,8 @@ class ConnectionAdmin:
 
 def register_connection_routes(app, runtime):
     admin = ConnectionAdmin(runtime)
-    app.middlewares.insert(0, connection_errors)
+    # Handle provider errors before the outer Mini App catch-all can mask them.
+    app.middlewares.append(connection_errors)
     app.router.add_get("/admin/connections", admin.page)
     app.router.add_get("/admin/connections.js", admin.script)
     app.router.add_post("/admin/api/session", admin.login)

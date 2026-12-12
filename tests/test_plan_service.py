@@ -3,6 +3,7 @@ from datetime import UTC, date, datetime, timedelta
 from typing import Any
 
 import pytest
+from sqlmodel import select
 
 from app.cook.models import (
     NutritionScore,
@@ -117,8 +118,6 @@ def seeded_pantry(session_factory):
 
 @pytest.mark.asyncio
 async def test_plan_and_swap_use_learned_food_preferences(seeded_pantry):
-    from sqlmodel import select
-
     from app.plan_service import build_plan, swap_day
 
     today = date(2026, 7, 9)
@@ -171,6 +170,83 @@ async def test_build_plan_allocates_sequentially(seeded_pantry):
     assert "yogurt" not in fake_source.calls[1].include_ingredients
     assert entries[0].day_index == 0 and entries[1].date == today + timedelta(days=1)
     assert plan.status == "active"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("failure", ["empty", "exception"])
+async def test_failed_replacement_preserves_active_plan(seeded_pantry, failure):
+    from app.plan_service import build_plan
+
+    today = date(2026, 7, 9)
+
+    class FailedSource:
+        async def search(self, criteria, *, remaining_cost_micros=None):
+            if failure == "exception":
+                raise RuntimeError("search failed")
+            return [], 100
+
+    with seeded_pantry() as db:
+        previous = MealPlan(
+            household_id=1, start_date=today, days=3, status="active",
+            chat_id=1, created_at=datetime.now(UTC),
+        )
+        db.add(previous)
+        db.commit()
+        previous_id = previous.id
+        attempt = build_plan(
+            db, household_id=1, days=1, profile=_profile(), source=FailedSource(),
+            composer=FakeComposer(specs=[DaySpec(day_index=0)]), today=today,
+            chat_id=1, cost_ceiling_micros=1_000_000, created_at=datetime.now(UTC),
+        )
+        if failure == "exception":
+            with pytest.raises(RuntimeError, match="search failed"):
+                await attempt
+        else:
+            _, entries = await attempt
+            assert entries == []
+
+    with seeded_pantry() as db:
+        plan = db.exec(select(MealPlan)).one()
+        assert plan.id == previous_id and plan.status == "active"
+
+
+@pytest.mark.asyncio
+async def test_plan_and_swap_only_use_stock_available_on_meal_day(seeded_pantry):
+    from app.plan_service import build_plan, swap_day
+
+    today = date(2026, 7, 9)
+    specs = [DaySpec(day_index=i, feature_items=["yogurt", "chicken"]) for i in range(3)]
+    source = FakeRecipeSource([
+        [_sourced("Rice", ingredients=["rice"], external_id="A")],
+        [_sourced("Beans", ingredients=["beans"], external_id="B")],
+        [_sourced("Original", ingredients=["yogurt", "chicken"], external_id="C")],
+        [_sourced("Swap", ingredients=["yogurt", "rice", "chicken"], external_id="D")],
+        [_sourced("Next", ingredients=["rice", "beans"], external_id="E")],
+    ])
+    with seeded_pantry() as db:
+        plan, entries = await build_plan(
+            db, household_id=1, days=3, profile=_profile(), source=source,
+            composer=FakeComposer(specs=specs), today=today,
+            chat_id=1, cost_ceiling_micros=1_000_000, created_at=datetime.now(UTC),
+        )
+        # Yogurt expired yesterday by day 2. Chicken expires on day 2 itself.
+        assert source.calls[2].include_ingredients == ["chicken"]
+        assert json.loads(entries[2].shopping_json) == ["yogurt"]
+        updated = await swap_day(
+            db, plan=plan, entry=entries[2], profile=_profile(), source=source,
+            today=today, cost_ceiling_micros=1_000_000,
+        )
+        assert updated is not None
+        assert source.calls[3].include_ingredients == ["chicken"]
+        assert json.loads(updated.shopping_json) == ["yogurt", "rice"]
+        # Tomorrow the live pantry covers past meals. Today's beans are
+        # reserved for tonight, while rice in stock is available again.
+        updated = await swap_day(
+            db, plan=plan, entry=entries[2], profile=_profile(), source=source,
+            today=today + timedelta(days=1), cost_ceiling_micros=1_000_000,
+        )
+        assert updated is not None
+        assert json.loads(updated.shopping_json) == ["beans"]
 
 
 @pytest.mark.asyncio

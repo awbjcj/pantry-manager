@@ -1,8 +1,10 @@
 from datetime import UTC, date, datetime
 
 import pytest
+from sqlalchemy import event
+from sqlmodel import Session, func, select
 
-from app.models import CookedMeal, Household, User
+from app.models import CookedMeal, Household, PantryOutcome, User
 
 
 @pytest.fixture
@@ -139,7 +141,7 @@ def test_open_sheet_is_idempotent_on_a_double_tap(session, household, entry):
     first = open_sheet(session, household_id=household.id, entry=entry, today=TODAY)
     second = open_sheet(session, household_id=household.id, entry=entry, today=TODAY)
     assert first.cooked_id == second.cooked_id
-    assert session.query(CookedMeal).count() == 1
+    assert session.exec(select(func.count()).select_from(CookedMeal)).one() == 1
 
 
 def test_open_cook_sheet_persists_candidates_without_a_plan_entry(session, household):
@@ -232,7 +234,7 @@ def test_confirm_eats_checked_rows_and_stamps_the_record(session, household, ent
     )
     assert result is not None
     assert result.eaten_names == ["Chicken Thighs"]
-    statuses = {i.raw_name: i.status for i in session.query(PantryItem).all()}
+    statuses = {i.raw_name: i.status for i in session.exec(select(PantryItem)).all()}
     assert statuses == {"Chicken Thighs": "eaten", "Greek Yogurt": "active"}
     row = session.get(CookedMeal, sheet.cooked_id)
     assert row is not None and row.confirmed_at is not None
@@ -252,8 +254,53 @@ def test_confirm_with_nothing_checked_still_records_the_meal(session, household,
         now=datetime.now(UTC),
     )
     assert result is not None and result.eaten_names == []
-    assert session.query(PantryItem).first().status == "active"
+    assert session.exec(select(PantryItem)).one().status == "active"
     assert session.get(CookedMeal, sheet.cooked_id).confirmed_at is not None
+
+
+def test_confirm_rolls_back_all_items_if_recording_an_outcome_fails(session, household, entry):
+    household_id = household.id
+    session.add(_item(household_id, "Chicken Thighs", "chicken"))
+    session.add(_item(household_id, "Greek Yogurt", "yogurt"))
+    session.commit()
+    sheet = open_sheet(session, household_id=household_id, entry=entry, today=TODAY)
+
+    @event.listens_for(session, "before_flush")
+    def reject_last_outcome(db, *_):
+        for row in db.new:
+            if isinstance(row, PantryOutcome) and row.item_id == max(sheet.selected_ids):
+                raise RuntimeError("outcome failed")
+
+    with pytest.raises(RuntimeError, match="outcome failed"):
+        confirm(
+            session, household_id=household_id, cooked_id=sheet.cooked_id,
+            today=TODAY, now=datetime.now(UTC),
+        )
+    assert all(item.status == "active" for item in session.exec(select(PantryItem)))
+    assert session.exec(select(PantryOutcome)).first() is None
+    assert session.get(CookedMeal, sheet.cooked_id).confirmed_at is None
+
+
+def test_stale_confirm_cannot_consume_after_nothing_used(session, household, entry):
+    household_id = household.id
+    item = _item(household_id, "Chicken Thighs", "chicken")
+    session.add(item)
+    session.commit()
+    sheet = open_sheet(session, household_id=household_id, entry=entry, today=TODAY)
+    stale = session.get(CookedMeal, sheet.cooked_id)
+    assert stale is not None and stale.confirmed_at is None
+    with Session(session.get_bind()) as other:
+        confirm(
+            other, household_id=household_id, cooked_id=sheet.cooked_id,
+            today=TODAY, now=datetime.now(UTC), consume=False,
+        )
+    result = confirm(
+        session, household_id=household_id, cooked_id=sheet.cooked_id,
+        today=TODAY, now=datetime.now(UTC),
+    )
+    assert result is None
+    session.refresh(item)
+    assert item.status == "active"
 
 
 def test_confirm_skips_rows_someone_else_already_marked(session, household, entry):

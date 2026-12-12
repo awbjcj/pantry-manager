@@ -64,6 +64,8 @@ def downgrade() -> None:
         .execute(
             sa.text("""SELECT
         (SELECT count(*) FROM messagingmessage) +
+        (SELECT count(*) FROM messagingaddress) +
+        (SELECT count(*) FROM messagingconnection WHERE id != 'legacy-telegram') +
         (SELECT count(*) FROM user WHERE telegram_id IS NULL OR chat_id IS NULL OR id != telegram_id OR membership_active = 0) +
         (SELECT count(*) FROM externalidentity WHERE connection_id != 'legacy-telegram') +
         (SELECT count(*) FROM messaginginbox) +

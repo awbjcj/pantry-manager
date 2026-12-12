@@ -133,7 +133,7 @@ def test_preference_migration_preserves_undated_history_and_reverses(migration_d
             (telegram_id, chat_id, household_id, tz, digest_hour, llm_provider,
              lang, role, banned, created_at)
             VALUES (1, 1, 1, 'UTC', 8, 'anthropic', 'en', 'owner', 0, :now)"""),
-            {"now": now.replace(tzinfo=None)})
+            {"now": now.replace(tzinfo=None).isoformat(" ")})
         for item_id, status in ((1, "eaten"), (2, "tossed"), (3, "active")):
             db.add(PantryItem(
                 id=item_id, household_id=1, raw_name="apple", normalized_name="apple",

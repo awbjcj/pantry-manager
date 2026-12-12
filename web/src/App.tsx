@@ -164,9 +164,17 @@ function AccountView({ data, locale, onSaved, selectTab }: { data: AccountData; 
     <section className="page-heading"><h1 tabIndex={-1}>{t(locale, 'account.title')}</h1><p>{t(locale, 'account.subtitle')}</p></section>
     <div className="profile-row"><div className="avatar large" aria-hidden="true">{initials}</div><div><strong>{data.user.name}</strong><span>{data.user.role === 'owner' ? t(locale, 'account.owner') : t(locale, 'account.member')}</span></div></div>
     <form onSubmit={submit} onChange={() => setStatus(null)} aria-busy={saving}>
-      <fieldset disabled={saving}><legend>{t(locale, 'account.household')}</legend><label>{t(locale, 'account.householdName')}<input required value={form.householdName} disabled={data.user.role !== 'owner'} maxLength={80} onChange={event => setForm({ ...form, householdName: event.target.value })} /></label>{data.hostedFeaturesEnabled && <p className="field-note">{t(locale, 'account.seatsUsed', { used: formatNumber(locale, data.household.members), limit: formatNumber(locale, data.household.seatCap) })}</p>}</fieldset>
+      <fieldset disabled={saving}><legend>{t(locale, 'account.household')}</legend><label>{t(locale, 'account.householdName')}<input required pattern=".*\S.*" value={form.householdName} disabled={data.user.role !== 'owner'} maxLength={80} onChange={event => setForm({ ...form, householdName: event.target.value })} /></label>{data.hostedFeaturesEnabled && <p className="field-note">{t(locale, 'account.seatsUsed', { used: formatNumber(locale, data.household.members), limit: formatNumber(locale, data.household.seatCap) })}</p>}</fieldset>
       <fieldset disabled={saving}><legend>{t(locale, 'account.dailyDigest')}</legend><div className="form-fields"><label>{t(locale, 'account.deliveryTime')}<select value={form.digestHour} onChange={event => setForm({ ...form, digestHour: Number(event.target.value) })}>{Array.from({ length: 24 }, (_, hour) => <option key={hour} value={hour}>{formatDigestHour(locale, hour)}</option>)}</select></label><label>{t(locale, 'account.timeZone')}<select value={form.timeZone} onChange={event => setForm({ ...form, timeZone: event.target.value })}>{zones.map(zone => <option key={zone}>{zone}</option>)}</select></label></div></fieldset>
-      <fieldset disabled={saving}><legend>{t(locale, 'account.preferences')}</legend><div className="form-fields"><label>{t(locale, 'account.language')}<select value={form.language} onChange={event => setForm({ ...form, language: event.target.value })}>{Object.entries(languageNames).map(([code, label]) => <option key={code} value={code}>{label}</option>)}</select></label><label>{t(locale, 'account.provider')}<select value={form.provider} onChange={event => setForm({ ...form, provider: event.target.value })}>{data.availableProviders.map(provider => <option key={provider} value={provider}>{provider === 'openai' ? 'OpenAI' : provider === 'deepseek' ? 'DeepSeek' : provider[0].toUpperCase() + provider.slice(1)}</option>)}</select></label></div></fieldset>
+      <fieldset disabled={saving}><legend>{t(locale, 'account.preferences')}</legend><div className="form-fields">
+        <label>{t(locale, 'account.language')}<select value={form.language} onChange={event => setForm({ ...form, language: event.target.value })}>{Object.entries(languageNames).map(([code, label]) => <option key={code} value={code}>{label}</option>)}</select></label>
+        <label>{t(locale, 'account.provider')}
+          <select required value={data.availableProviders.includes(form.provider) ? form.provider : ''} onChange={event => setForm({ ...form, provider: event.target.value })}>
+            <option disabled value="">{w(locale, 'choose')}</option>
+            {data.availableProviders.map(provider => <option key={provider} value={provider}>{provider === 'openai' ? 'OpenAI' : provider === 'deepseek' ? 'DeepSeek' : provider[0].toUpperCase() + provider.slice(1)}</option>)}
+          </select>
+        </label>
+      </div></fieldset>
       <div className="form-actions"><p role={status === 'error.save' ? 'alert' : 'status'} className={`save-status${status === 'error.save' ? ' save-error' : ''}`}>{status ? t(locale, status) : w(locale, dirty ? 'unsavedChanges' : 'allSaved')}</p><button className="button primary" type="submit" disabled={saving || !dirty}>{t(locale, saving ? 'account.saving' : 'account.save')}</button><button className="button secondary" type="button" disabled={saving || !dirty} onClick={() => { setForm(savedForm); setStatus(null) }}>{w(locale, 'discardChanges')}</button></div>
     </form>
     {data.hostedFeaturesEnabled && <button className="subscription-row" onClick={() => selectTab('plans')}><span className="row-copy"><strong>{t(locale, 'account.subscription')}</strong><span className="row-meta"><span>{currentPlanName(data, locale)}</span><b>{t(locale, 'home.viewPlans')}</b></span></span><Icon name="arrow" size={20} /></button>}
@@ -218,7 +226,10 @@ function ManageSheet({ data, locale, busy, error, close, cancel }: {
     <div className="active-status"><span><Icon name="check" size={17} /></span><div><strong>{t(locale, 'manage.activeUntil', { date: until })}</strong><p>{t(locale, data.plan.renews ? 'manage.renews' : 'manage.cancelled')}</p></div></div>
     {error && <p className="workspace-error" role="alert">{t(locale, error)}</p>}
     <button className="button primary" type="button" onClick={close}>{t(locale, data.plan.renews ? 'manage.keep' : 'common.close')}</button>
-    {data.plan.renews && data.plan.canManage && <button className="cancel-button" type="button" disabled={busy} onClick={cancel}>{busy ? w(locale, 'working') : t(locale, 'manage.cancel')}</button>}
+    {data.plan.renews && data.plan.canManage && <>
+      <button className="cancel-button" type="button" disabled={busy || !data.billingEnabled} onClick={cancel}>{busy ? w(locale, 'working') : t(locale, 'manage.cancel')}</button>
+      {!data.billingEnabled && <p className="notice">{t(locale, 'manage.unavailable')}</p>}
+    </>}
   </dialog>
 }
 
@@ -235,6 +246,7 @@ export function App() {
   const appRef = useRef<HTMLDivElement>(null)
   const [needsOnboarding, setNeedsOnboarding] = useState(false)
   const [loadAttempt, setLoadAttempt] = useState(0)
+  const accountRequest = useRef(0)
   useEffect(() => {
     if (lastTab.current === tab) return
     lastTab.current = tab
@@ -258,8 +270,19 @@ export function App() {
     setWorkspaceEntry(previous => ({ command: destination === 'plan' ? 'plan_current' : destination ?? 'pantry', nonce: previous.nonce + 1 }))
     setTab('kitchen')
   }
-  function refreshAccount() {
-    loadAccount().then(account => { setData(account); setError(null) }).catch(() => { /* Leaving a household still permits joining through the workspace. */ })
+  function refreshAccount(registered?: boolean) {
+    const request = ++accountRequest.current
+    if (registered === false) {
+      setData(null)
+      setNeedsOnboarding(true)
+      setWorkspaceEntry(previous => ({ command: 'pantry', nonce: previous.nonce + 1 }))
+      return
+    }
+    loadAccount().then(account => {
+      if (request !== accountRequest.current) return
+      setData(account)
+      setError(null)
+    }).catch(() => { /* The next workspace update can retry the account read. */ })
   }
   async function checkout(sku: string) {
     if (!data || busy) return

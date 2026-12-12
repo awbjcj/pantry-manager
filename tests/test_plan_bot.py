@@ -157,6 +157,44 @@ async def test_plan_happy_path_renders_and_persists(session_factory, monkeypatch
     assert "Yogurt Bowl" in current_text and "Chicken Stir Fry" in current_text
 
 
+async def test_plan_releases_quota_write_lock_before_search(sqlite_db_path, monkeypatch):
+    import sqlite3
+    from contextlib import closing
+
+    from app.db import make_engine, make_session_factory
+    from app.models import Household, User
+
+    monkeypatch.setattr(handler_support, "ALLOWED_TELEGRAM_USER_ID", 1)
+    now = _NOW("UTC")
+    engine = make_engine(str(sqlite_db_path))
+    factory = make_session_factory(engine)
+    acquisitions = []
+
+    class CheckingSource(FakeRecipeSource):
+        async def search(self, criteria, *, remaining_cost_micros=None):
+            with closing(sqlite3.connect(sqlite_db_path, timeout=0.05)) as other:
+                other.execute("BEGIN IMMEDIATE")
+                other.rollback()
+                acquisitions.append(True)
+            return [], 100
+
+    try:
+        with factory() as db:
+            db.add(Household(id=1, created_at=now))
+            db.flush()
+            db.add(User(telegram_id=1, chat_id=1, household_id=1, created_at=now))
+            db.commit()
+        _seed_pantry(factory, now.date())
+        await bot_mod.handle_plan(
+            _msg("/plan 3"), session_factory=factory, now_provider=_NOW,
+            composer=FakeComposerSelector(specs=[DaySpec(day_index=0)]),
+            recipe_sources=[CheckingSource([])],
+        )
+        assert acquisitions
+    finally:
+        engine.dispose()
+
+
 @pytest.mark.asyncio
 async def test_plan_current_does_not_create_a_plan(session_factory, monkeypatch):
     monkeypatch.setattr(handler_support, "ALLOWED_TELEGRAM_USER_ID", 1)

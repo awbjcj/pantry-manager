@@ -202,12 +202,17 @@ async def handle_refund(msg, *, session_factory, now_provider, payments=None):
         sku = original.sku
         original_kind = original.kind
         stars = original.stars
+        purchased_at = original.created_at
+    topup = sku_for(sku) if original_kind == "topup" else None
+    if original_kind == "topup" and (topup is None or topup.kind != "topup"):
+        await msg.answer("unknown top-up SKU, review the original grant before refunding")
+        return
     if not await payments.refund(user_id=payer_id, charge_id=charge_id):
         await msg.answer("the rail refused the refund; nothing changed")
         return
     now = now_provider("UTC")
     with session_factory() as session:
-        record_payment(
+        recorded = record_payment(
             session,
             household_id=household_id,
             charge_id=refund_id,
@@ -218,15 +223,22 @@ async def handle_refund(msg, *, session_factory, now_provider, payments=None):
             payload_json="{}",
             now=now,
         )
-        if original_kind == "subscription":
+        if not recorded:
+            await msg.answer(f"{charge_id} was already refunded")
+            return
+        if topup is None:
             apply_refund(session, household_id=household_id, now=now)
         else:
-            topup = sku_for(sku)
-            if topup is None:
-                raise ValueError(f"unknown top-up SKU {sku}")
-            revoke_topup(session, household_id=household_id, sku=topup, now=now)
+            revoke_topup(
+                session,
+                household_id=household_id,
+                sku=topup,
+                purchased_at=purchased_at,
+                now=now,
+            )
         session.commit()
-    await msg.answer(f"refunded {charge_id}; household {household_id} downgraded")
+    outcome = "downgraded" if topup is None else "tier unchanged"
+    await msg.answer(f"refunded {charge_id}; household {household_id} {outcome}")
 
 
 async def _set_banned(msg, *, session_factory, banned: bool):
@@ -405,7 +417,7 @@ OPERATOR_COMMANDS = (
         "refund",
         handle_refund,
         ("session_factory", "now_provider", "payments"),
-        "<telegram_payment_charge_id> - refund a Stars payment via the rail and downgrade the household",
+        "<telegram_payment_charge_id> - refund a Stars payment and reverse the corresponding grant",
     ),
     (
         "ban",

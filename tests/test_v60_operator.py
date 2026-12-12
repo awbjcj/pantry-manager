@@ -175,8 +175,9 @@ async def test_refunding_a_topup_does_not_cancel_a_family_subscription(factory):
             now=NOW,
         )
         db.commit()
+    msg = _message("/refund topup")
     await handle_refund(
-        _message("/refund topup"),
+        msg,
         session_factory=factory,
         now_provider=lambda _tz: NOW,
         payments=FakePaymentProvider(),
@@ -186,6 +187,66 @@ async def test_refunding_a_topup_does_not_cancel_a_family_subscription(factory):
         assert effective_tier(sub) == "family"
         usage = db.get(QuotaUsage, (1, sub.period_start))
         assert usage.receipts_granted == 0
+    assert "downgraded" not in msg.answer.await_args.args[0]
+
+
+@pytest.mark.asyncio
+async def test_refund_of_expired_topup_preserves_current_period_grants(factory):
+    later = NOW + timedelta(days=31)
+    sku = SKUS["topup_receipts_50"]
+    with factory() as db:
+        for charge, timestamp in [("expired", NOW), ("current", later)]:
+            record_payment(
+                db,
+                household_id=1,
+                charge_id=charge,
+                kind=sku.kind,
+                sku=sku.code,
+                stars=sku.stars,
+                payer_telegram_id=42,
+                payload_json="{}",
+                now=timestamp,
+            )
+            apply_topup(db, household_id=1, sku=sku, now=timestamp)
+        db.commit()
+    await handle_refund(
+        _message("/refund expired"),
+        session_factory=factory,
+        now_provider=lambda _tz: later,
+        payments=FakePaymentProvider(),
+    )
+    with factory() as db:
+        assert find_event(db, charge_id="refund:expired") is not None
+        sub = db.get(Subscription, 1)
+        usage = db.get(QuotaUsage, (1, sub.period_start))
+        assert usage.receipts_granted == sku.grants_receipts
+        assert usage.cost_micros_granted == sku.grants_cost_micros
+
+
+@pytest.mark.asyncio
+async def test_unknown_topup_fails_before_contacting_payment_provider(factory):
+    with factory() as db:
+        record_payment(
+            db,
+            household_id=1,
+            charge_id="historical",
+            kind="topup",
+            sku="retired-pack",
+            stars=250,
+            payer_telegram_id=42,
+            payload_json="{}",
+            now=NOW,
+        )
+        db.commit()
+    payments = FakePaymentProvider()
+    msg = _message("/refund historical")
+    await handle_refund(
+        msg, session_factory=factory, now_provider=lambda _tz: NOW, payments=payments
+    )
+    assert payments.refunds == []
+    assert "unknown top-up SKU" in msg.answer.await_args.args[0]
+    with factory() as db:
+        assert find_event(db, charge_id="refund:historical") is None
 
 
 @pytest.mark.asyncio

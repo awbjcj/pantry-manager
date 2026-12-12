@@ -206,8 +206,6 @@ returned line item:
     legitimately stocked staples (canned beans, rice, pasta).
   - exclusion_reason: when track_worthy is false, one of "non_food",
     "shelf_stable", "household". null when track_worthy is true.
-
-TODO(user): tune the example shelf-life values above to your kitchen.
 """
 
 
@@ -712,65 +710,41 @@ Rules:
     only date/category/days changes, or when uncertain.
   - rationale: one short clause explaining the change.
   - confidence: 0.0-1.0 of your parse, not of the food domain.
-
-TODO(user): tune the move-vs-add_new boundary and category mapping to
-the user's typical correction patterns.
 """
 
+
+# Anthropic parses a JSON list. The structured clients expect an items object.
+_ADD_ITEM_RULES = """For each item:
+  - name: canonical English name, expanded ("Oat Milk", not "OM 1/2 gal").
+  - category: one of dairy|produce|meat|seafood|bakery|pantry|frozen|
+              beverage|other. Null if unsure.
+  - qty / unit: as the user stated; default qty=1.0; unit may be null.
+  - explicit_user_expiry: true if the user explicitly stated a shelf
+                          life ("keeps 10 days", "expires June 5"),
+                          else false.
+  - shelf_life_days: integer 1..730 for an explicit duration. Null otherwise.
+  - expires_on: YYYY-MM-DD for an explicit date. Null otherwise.
+    Never set both shelf_life_days and expires_on.
+  - estimated_shelf_life_days: conservative food-domain estimate
+                under normal storage, even when the user did not
+                state expiry. Null only if genuinely unknown.
+  - confidence: 0.0-1.0 of your parse.
+
+Comma, semicolon, "and", and newline are valid item separators. Do
+NOT invent items the user didn't mention.
+"""
 
 ADD_SYSTEM_PROMPT = """You parse a user-supplied "add to pantry" message into one or
 more discrete items. Return ONLY valid JSON: a list of items matching
 the ProposedAddItem schema.
 
-For each item:
-  - name: clean, expanded ("Oat Milk", not "OM 1/2 gal").
-  - category: one of dairy|produce|meat|seafood|bakery|pantry|frozen|
-              beverage|other. Null if unsure.
-  - qty / unit: as the user stated; default qty=1.0; unit may be null.
-  - explicit_user_expiry: true if the user explicitly stated a shelf
-                          life ("keeps 10 days", "expires June 5"),
-                          else false.
-  - shelf_life_days: integer 1..730 ONLY if explicit_user_expiry is
-                     true. Null otherwise.
-  - expires_on: YYYY-MM-DD if the user stated an absolute date.
-  - estimated_shelf_life_days: conservative food-domain estimate
-                under normal storage, even when the user did not
-                state expiry. Null only if genuinely unknown.
-  - confidence: 0.0-1.0 of your parse.
-
-Comma, semicolon, "and", and newline are valid item separators. Do
-NOT invent items the user didn't mention.
-
-TODO(user): tune separator handling and the "do not invent" guidance
-against the user's typical /add patterns.
-"""
+""" + _ADD_ITEM_RULES
 
 OPENAI_ADD_SYSTEM_PROMPT = """You parse a user-supplied "add to pantry" message into
 one or more discrete items. Return ONLY valid JSON matching the supplied schema:
 an object with an "items" array of ProposedAddItem objects.
 
-For each item:
-  - name: clean, expanded ("Oat Milk", not "OM 1/2 gal").
-  - category: one of dairy|produce|meat|seafood|bakery|pantry|frozen|
-              beverage|other. Null if unsure.
-  - qty / unit: as the user stated; default qty=1.0; unit may be null.
-  - explicit_user_expiry: true if the user explicitly stated a shelf
-                          life ("keeps 10 days", "expires June 5"),
-                          else false.
-  - shelf_life_days: integer 1..730 ONLY if explicit_user_expiry is
-                     true. Null otherwise.
-  - expires_on: YYYY-MM-DD if the user stated an absolute date.
-  - estimated_shelf_life_days: conservative food-domain estimate
-                under normal storage, even when the user did not
-                state expiry. Null only if genuinely unknown.
-  - confidence: 0.0-1.0 of your parse.
-
-Comma, semicolon, "and", and newline are valid item separators. Do
-NOT invent items the user didn't mention.
-
-TODO(user): tune separator handling and the "do not invent" guidance
-against the user's typical /add patterns.
-"""
+""" + _ADD_ITEM_RULES
 
 
 PROFILE_SYSTEM_PROMPT = """You maintain a user's food profile. You are given the

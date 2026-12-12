@@ -140,6 +140,12 @@ async def run_identity_command(runtime, session, incoming, *, operation):
                 now=now,
                 provider=settings.llm_provider,
             )
+            observe_destination(
+                session,
+                user=user,
+                conversation=incoming.conversation,
+                now=incoming.occurred_at or incoming.received_at,
+            )
             text = t("messaging.joined", user.lang if user else "en")
         else:
             # Binding authorizes the actor without treating an unbound group as
@@ -207,30 +213,26 @@ async def run_identity_command(runtime, session, incoming, *, operation):
             elif name in {"buy", "billing"}:
                 text = t("messaging.payments", user.lang if user else "en")
             elif name == "quota":
-                from app.billing.entitlement import (
-                    get_or_create_subscription,
-                    roll_period_if_due,
-                )
-
-                sub = roll_period_if_due(
-                    session,
-                    sub=get_or_create_subscription(
-                        session, household_id=user.household_id, now=now
-                    ),
-                    now=now,
-                )
                 from app.billing.meter import snapshot
 
                 usage = snapshot(session, household_id=user.household_id, now=now)
                 text = t(
                     "messaging.quota",
                     user.lang,
-                    tier=sub.tier,
-                    end=sub.period_end.date(),
+                    tier=(
+                        usage.tier
+                        if user.lang == "en"
+                        else t(f"quota.plan.{usage.tier}", user.lang)
+                    ),
+                    end=usage.period_end.date(),
                     receipts=usage.receipts_used,
-                    receipt_limit=usage.receipts_limit,
+                    receipt_limit=(
+                        usage.receipts_limit if usage.receipts_limit is not None else "∞"
+                    ),
                     actions=usage.actions_used,
-                    action_limit=usage.actions_limit,
+                    action_limit=(
+                        usage.actions_limit if usage.actions_limit is not None else "∞"
+                    ),
                 )
             else:
                 if not settings.hosted_features_enabled:
@@ -248,21 +250,11 @@ async def run_identity_command(runtime, session, incoming, *, operation):
                     )
                     text = t("messaging.invite", user.lang, token=result.token)
                 elif name == "household":
+                    members = list_members(session, household_id=user.household_id)
                     text = (
-                        t(
-                            "household.title",
-                            user.lang,
-                            n=len(
-                                list_members(session, household_id=user.household_id)
-                            ),
-                        )
+                        t("household.title", user.lang, n=len(members))
                         + "\n"
-                        + "\n".join(
-                            f"{m.telegram_id}: {m.role}"
-                            for m in list_members(
-                                session, household_id=user.household_id
-                            )
-                        )
+                        + "\n".join(f"{m.telegram_id}: {m.role}" for m in members)
                     )
                 elif name == "leave":
                     leave_household(session, telegram_user_id=user.id)
@@ -296,24 +288,18 @@ async def run_identity_command(runtime, session, incoming, *, operation):
                             ErrorCode.CONFLICT,
                             "Conversation already belongs to another household",
                         )
-                    session.add(
-                        ConversationBinding(
-                            connection_id=key[0],
-                            external_conversation_id=key[1],
-                            household_id=user.household_id,
-                            bound_by_user_id=user.id,
+                    if existing is None:
+                        session.add(
+                            ConversationBinding(
+                                connection_id=key[0],
+                                external_conversation_id=key[1],
+                                household_id=user.household_id,
+                                bound_by_user_id=user.id,
+                            )
                         )
-                    )
                     text = t("messaging.bound", user.lang if user else "en")
             if user:
                 session.add(user)
-        if user:
-            observe_destination(
-                session,
-                user=user,
-                conversation=incoming.conversation,
-                now=incoming.occurred_at or incoming.received_at,
-            )
     except (MessagingError, CommandError, InviteError) as exc:
         session.rollback()
         user = None

@@ -12,6 +12,20 @@ sign-ups, household invites and membership, usage limits, and paid plans.
 
 ## 1. Create the Telegram bot
 
+Create `.env` once. If it already exists, keep your settings.
+
+```powershell
+# Windows PowerShell
+if (-not (Test-Path -LiteralPath .env)) { Copy-Item .env.example .env }
+```
+
+```bash
+# macOS or Linux
+if [ ! -e .env ]; then cp .env.example .env; fi
+```
+
+Keep `.env` private. It holds your bot token and AI service keys.
+
 1. Open `@BotFather` in Telegram and run `/newbot`.
 2. Copy the bot token into `TELEGRAM_BOT_TOKEN` in `.env`.
 3. Get your numeric Telegram ID from `@userinfobot` and put it in
@@ -19,20 +33,6 @@ sign-ups, household invites and membership, usage limits, and paid plans.
 4. Add a key for Anthropic, OpenAI, or Gemini so the bot can read receipt
    photos. DeepSeek can handle text and search. To use it, also set up one
    of the services that reads photos.
-
-Copy `.env.example` to `.env` before editing it:
-
-```powershell
-# Windows PowerShell
-Copy-Item .env.example .env
-```
-
-```bash
-# macOS or Linux
-cp .env.example .env
-```
-
-Keep `.env` private. It holds your bot token and AI service keys.
 
 ## 2. Start everything natively
 

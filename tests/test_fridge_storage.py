@@ -166,6 +166,31 @@ async def test_chill_then_freeze_resets_origin_and_shelf_life(session):
 
 
 @pytest.mark.asyncio
+async def test_chill_does_not_reverse_a_freeze_committed_during_lookup(session, user_engine):
+    today = date(2026, 6, 8)
+    item = _fresh_item(session, name="Durian", normalized="durian", today=today)
+    item_id = item.id
+    assert item_id is not None
+
+    class FreezingSearch:
+        async def lookup_shelf_life(self, *, name, category):
+            with Session(user_engine) as other:
+                await move_to_storage(
+                    other, household_id=1, item_id=item_id, state="frozen", today=today,
+                )
+            return ShelfLifeSearchResult(days=9, confidence=0.9, cost_micros_usd=10)
+
+    result = await move_to_storage(
+        session, household_id=1, item_id=item_id, state="fridge", today=today,
+        search=FreezingSearch(),
+    )
+    assert not result.applied
+    session.refresh(item)
+    assert item.storage == "frozen"
+    assert item.shelf_life_source == "frozen_default"
+
+
+@pytest.mark.asyncio
 async def test_cannot_chill_a_frozen_item(session):
     today = date(2026, 6, 8)
     item = _fresh_item(session, today=today)
