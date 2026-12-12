@@ -1,6 +1,7 @@
 import sqlite3
 import subprocess
 
+import pytest
 from alembic import command
 
 
@@ -87,6 +88,29 @@ def test_alembic_upgrade_creates_current_schema(migration_db):
     assert "ix_pending_household_status_created" in pending_indexes
     assert "ix_pending_item" in pending_indexes
     con.close()
+
+
+def test_subscription_upgrade_preserves_legacy_terms_and_protects_new_links(
+    migration_db, migration_config
+):
+    command.upgrade(migration_config, "a5b28e451343")
+    with sqlite3.connect(migration_db) as db:
+        db.execute("INSERT INTO household (id, created_at) VALUES (42, '2026-06-01')")
+        db.execute("""INSERT INTO subscription
+            (household_id, tier, status, telegram_charge_id, period_start, period_end,
+             created_at, updated_at)
+            VALUES (42, 'family', 'active', 'first', '2026-07-01', '2026-07-31',
+                    '2026-06-01', '2026-07-01')""")
+    command.upgrade(migration_config, "head")
+    with sqlite3.connect(migration_db) as db:
+        assert db.execute(
+            "SELECT tier, telegram_charge_id, period_charge_id FROM subscription"
+        ).fetchall() == [("family", "first", None)]
+        db.execute("UPDATE subscription SET period_charge_id = 'renewal'")
+    with pytest.raises(RuntimeError, match="Cannot downgrade"):
+        command.downgrade(migration_config, "a5b28e451343")
+    with sqlite3.connect(migration_db) as db:
+        assert db.execute("SELECT period_charge_id FROM subscription").fetchone() == ("renewal",)
 
 
 def test_store_batch_upgrade_preserves_existing_receipt_and_downgrades(

@@ -301,6 +301,8 @@ class Subscription(SQLModel, table=True):
     tier: str = "free"
     status: str = "active"
     telegram_charge_id: str | None = None
+    # The first charge controls renewal. Only this period's charge can revoke access.
+    period_charge_id: str | None = None
     payer_telegram_id: int | None = None
     cancel_at_period_end: bool = False
     period_start: datetime = Field(sa_type=DateTime(timezone=False))

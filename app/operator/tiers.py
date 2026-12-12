@@ -88,6 +88,7 @@ def set_user_tier(
     sub.tier = tier
     sub.status = "active"
     sub.telegram_charge_id = None
+    sub.period_charge_id = None
     sub.payer_telegram_id = None
     sub.cancel_at_period_end = False
     sub.period_start = moment

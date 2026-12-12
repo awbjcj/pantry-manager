@@ -72,6 +72,7 @@ def roll_period_if_due(
     skipped = (moment - end) // PERIOD
     sub.period_start = end + PERIOD * skipped
     sub.period_end = sub.period_start + PERIOD
+    sub.period_charge_id = None
     if sub.tier not in {"free", "unlimited"}:
         # Any elapsed non-free period reverts to free unless it was renewed
         # (apply_subscription would have pushed period_end into the future
@@ -99,6 +100,13 @@ def apply_subscription(
 ) -> Subscription:
     moment = utc_naive(now)
     sub = get_or_create_subscription(session, household_id=household_id, now=moment)
+    # A late confirmation still belongs in the ledger, but can't replace the
+    # charge for a newer paid term (or refill the same term).
+    if (
+        has_active_paid_subscription(sub, now=moment)
+        and utc_naive(expires_at) <= utc_naive(sub.period_end)
+    ):
+        return sub
     tier = sku.grants_tier or "free"
     sub.tier = tier
     sub.status = "active"
@@ -107,6 +115,7 @@ def apply_subscription(
     # keeps it, while a new purchase replaces any previous subscription's ID.
     if is_first_recurring or sub.telegram_charge_id is None:
         sub.telegram_charge_id = charge_id
+    sub.period_charge_id = charge_id
     sub.payer_telegram_id = payer_telegram_id
     sub.period_end = utc_naive(expires_at)
     sub.period_start = sub.period_end - PERIOD
@@ -133,14 +142,24 @@ def apply_topup(
     return usage
 
 
-def apply_refund(session: Session, *, household_id: int, now: datetime) -> Subscription:
-    sub = get_or_create_subscription(session, household_id=household_id, now=now)
+def apply_refund(
+    session: Session, *, household_id: int, charge_id: str, now: datetime
+) -> bool:
+    """Recheck the paid term after contacting the rail, inside the ledger write."""
+    sub = session.get(Subscription, household_id)
+    if (
+        sub is None
+        or not has_active_paid_subscription(sub, now=now)
+        or sub.period_charge_id != charge_id
+    ):
+        return False
     sub.status = "cancelled"
+    sub.period_charge_id = None
     sub.seat_cap = limits_for("free").seats
     sub.updated_at = utc_naive(now)
     session.add(sub)
     session.flush()
-    return sub
+    return True
 
 
 def revoke_topup(
