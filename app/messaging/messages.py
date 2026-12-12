@@ -14,10 +14,10 @@ MESSAGES = {
         "es": "Acciones",
     },
     "messaging.help": {
-        "en": "Send a receipt photo, or use pantry, add, cook, plan, shopping, favorites, prefs, lang, tz, digest_at, llm, quota.\nEnable daily reminders with reminders on.\nHousehold: invite, join CODE, household, leave, remove ID, bind.\nConnect another account: link, link CODE on the new connection, then confirm_link CODE here.",
-        "zh": "发送购物小票照片，或使用 pantry、add、cook、plan、shopping、favorites、prefs、lang、tz、digest_at、llm、quota。\n发送 reminders on 开启每日提醒。\n家庭管理：invite、join CODE、household、leave、remove ID、bind。\n关联账号：先发送 link，在新连接中发送 link CODE，再回到这里发送 confirm_link CODE。",
-        "fr": "Envoyez une photo de ticket, ou utilisez pantry, add, cook, plan, shopping, favorites, prefs, lang, tz, digest_at, llm, quota.\nActivez les rappels avec reminders on.\nFoyer : invite, join CODE, household, leave, remove ID, bind.\nPour lier un compte : link, puis link CODE sur la nouvelle connexion, et confirm_link CODE ici.",
-        "es": "Envía una foto del recibo, o usa pantry, add, cook, plan, shopping, favorites, prefs, lang, tz, digest_at, llm, quota.\nActiva los recordatorios con reminders on.\nHogar: invite, join CODE, household, leave, remove ID, bind.\nPara vincular otra cuenta: link, luego link CODE en la nueva conexión y confirm_link CODE aquí.",
+        "en": "Send a receipt photo, or use pantry, add, cook, plan, shopping, favorites, prefs, lang, tz, digest_at, llm, quota.\nEnable daily reminders with reminders on.\nHousehold: invite, join CODE, household, leave, remove ID, bind (owner only).\nConnect another account: link, link CODE on the new connection, then confirm_link CODE here.",
+        "zh": "发送购物小票照片，或使用 pantry、add、cook、plan、shopping、favorites、prefs、lang、tz、digest_at、llm、quota。\n发送 reminders on 开启每日提醒。\n家庭管理：invite、join CODE、household、leave、remove ID、bind（仅限户主）。\n关联账号：先发送 link，在新连接中发送 link CODE，再回到这里发送 confirm_link CODE。",
+        "fr": "Envoyez une photo de ticket, ou utilisez pantry, add, cook, plan, shopping, favorites, prefs, lang, tz, digest_at, llm, quota.\nActivez les rappels avec reminders on.\nFoyer : invite, join CODE, household, leave, remove ID, bind (propriétaire uniquement).\nPour lier un compte : link, puis link CODE sur la nouvelle connexion, et confirm_link CODE ici.",
+        "es": "Envía una foto del recibo, o usa pantry, add, cook, plan, shopping, favorites, prefs, lang, tz, digest_at, llm, quota.\nActiva los recordatorios con reminders on.\nHogar: invite, join CODE, household, leave, remove ID, bind (solo el titular).\nPara vincular otra cuenta: link, luego link CODE en la nueva conexión y confirm_link CODE aquí.",
     },
     "messaging.link_pending": {
         "en": "Identity recorded. Return to your original connection and send confirm_link followed by the same code.",

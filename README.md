@@ -77,8 +77,9 @@ the Telegram Mini App, AI providers, and storage fit together.
    shopping list," "correct yogurt to expire Friday," or "how long does
    salmon keep?"
 10. **Share with your household.** Send `/invite` to share your pantry,
-    shopping list, limits, and plans. On the hosted bot, `/bind` connects a
-    Telegram group chat to the same household.
+    shopping list, limits, and plans. On the hosted bot, the household owner
+    can use `/bind` to connect a Telegram group. A connected group cannot
+    switch households.
 11. **Use the Mini App.** Change your settings, see what you've used, or buy
     the Family plan or extra uses with Telegram Stars. You can manage renewal
     here too.
@@ -222,7 +223,7 @@ reverted.
 | `/favorites`                                 | See saved recipes. Tap one to check what you need to make it again.                    |
 | `/invite [family]`                           | Invite one person (or `family` for a reusable link) to your household             |
 | `/join <code>`                               | Join a household you were invited to                                              |
-| `/bind`                                      | Connect this Telegram group chat to your household on the hosted bot                              |
+| `/bind`                                      | (owner) Connect this Telegram group to your household on the hosted bot            |
 | `/household`                                 | List household members                                                            |
 | `/leave`                                     | Leave your household                                                              |
 | `/remove <id>`                               | (owner) Remove a member from your household                                       |

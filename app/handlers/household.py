@@ -17,7 +17,7 @@ from app.commands import (
     parse_member_id,
     parse_tz,
 )
-from app.group_service import bind_group
+from app.group_service import GroupBindingConflict, GroupBindingUnauthorized, bind_group
 from app.i18n import DEFAULT_LANG, LANGS, t
 from app.invite_service import (
     AlreadyMember,
@@ -274,14 +274,23 @@ async def handle_bind(
             await msg.answer(t("group.bind.member_required", DEFAULT_LANG))
             return
         user = status.user
-        bind_group(
-            session,
-            chat_id=msg.chat.id,
-            household_id=user.household_id,
-            bound_by_user_id=user.id,
-            created_at=datetime.now(UTC),
-        )
-        await msg.answer(t("group.bind.success", user.lang, id=msg.chat.id))
+        lang = user.lang
+        try:
+            bind_group(
+                session,
+                chat_id=msg.chat.id,
+                household_id=user.household_id,
+                bound_by_user_id=user.id,
+                created_at=datetime.now(UTC),
+            )
+        except GroupBindingUnauthorized:
+            text = t("group.bind.owner_required", lang)
+        except GroupBindingConflict:
+            session.rollback()
+            text = t("group.bind.conflict", lang)
+        else:
+            text = t("group.bind.success", lang, id=msg.chat.id)
+        await msg.answer(text)
 
 
 async def handle_household(

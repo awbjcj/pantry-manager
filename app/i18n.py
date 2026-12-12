@@ -1248,7 +1248,7 @@ MESSAGES: dict[str, dict[str, str]] = {
             "  /favorites - view saved recipes; tap to re-cook against your pantry\n"
             "  /invite [family] - invite one person (or 'family' for a reusable link)\n"
             "  /join <code> - join a household you were invited to\n"
-            "  /bind - bind this group chat to your household\n"
+            "  /bind - connect this group to your household (owner only)\n"
             "  /household - list household members\n"
             "  /leave - leave your household\n"
             "  /remove <id> - (owner) remove a member\n"
@@ -1287,7 +1287,7 @@ MESSAGES: dict[str, dict[str, str]] = {
             "  /favorites - 查看已保存食谱；点击重新烹饪\n"
             "  /invite [family] - 邀请一人（或用 'family' 生成可重复使用的链接）\n"
             "  /join <code> - 加入您被邀请的家庭\n"
-            "  /bind - 将此群聊绑定到您的家庭\n"
+            "  /bind - 将此群聊绑定到您的家庭（仅限户主）\n"
             "  /household - 列出家庭成员\n"
             "  /leave - 离开您的家庭\n"
             "  /remove <id> -（所有者）移除成员\n"
@@ -1326,7 +1326,7 @@ MESSAGES: dict[str, dict[str, str]] = {
             "  /favorites - voir les recettes sauvegardées ; appuyez pour recuire\n"
             "  /invite [family] - inviter une personne (ou 'family' pour un lien réutilisable)\n"
             "  /join <code> - rejoindre un foyer où vous êtes invité\n"
-            "  /bind - lier ce groupe à votre foyer\n"
+            "  /bind - lier ce groupe à votre foyer (propriétaire uniquement)\n"
             "  /household - lister les membres du foyer\n"
             "  /leave - quitter votre foyer\n"
             "  /remove <id> - (propriétaire) retirer un membre\n"
@@ -1365,7 +1365,7 @@ MESSAGES: dict[str, dict[str, str]] = {
             "  /favorites - ver recetas guardadas; toca para volver a cocinar\n"
             "  /invite [family] - invitar a una persona (o 'family' para un enlace reutilizable)\n"
             "  /join <code> - unirte a un hogar al que te invitaron\n"
-            "  /bind - vincular este grupo con tu hogar\n"
+            "  /bind - vincular este grupo con tu hogar (solo el titular)\n"
             "  /household - listar miembros del hogar\n"
             "  /leave - salir de tu hogar\n"
             "  /remove <id> - (propietario) quitar un miembro\n"
@@ -1507,7 +1507,7 @@ MESSAGES: dict[str, dict[str, str]] = {
             "👪 Household commands:\n"
             "  /invite [family] - invite one person (or 'family' for a reusable link)\n"
             "  /join <code> - join a household you were invited to\n"
-            "  /bind - bind this group chat to your household\n"
+            "  /bind - connect this group to your household (owner only)\n"
             "  /household - list household members\n"
             "  /leave - leave your household\n"
             "  /remove <id> - (owner) remove a member"
@@ -1516,7 +1516,7 @@ MESSAGES: dict[str, dict[str, str]] = {
             "👪 家庭命令：\n"
             "  /invite [family] - 邀请一人（或用 'family' 生成可重复使用的链接）\n"
             "  /join <code> - 加入被邀请的家庭\n"
-            "  /bind - 将此群聊绑定到您的家庭\n"
+            "  /bind - 将此群聊绑定到您的家庭（仅限户主）\n"
             "  /household - 列出家庭成员\n"
             "  /leave - 离开你的家庭\n"
             "  /remove <id> - （所有者）移除成员"
@@ -1525,7 +1525,7 @@ MESSAGES: dict[str, dict[str, str]] = {
             "👪 Commandes foyer :\n"
             "  /invite [family] - inviter une personne (ou « family » pour un lien réutilisable)\n"
             "  /join <code> - rejoindre un foyer auquel vous avez été invité\n"
-            "  /bind - lier ce groupe à votre foyer\n"
+            "  /bind - lier ce groupe à votre foyer (propriétaire uniquement)\n"
             "  /household - lister les membres du foyer\n"
             "  /leave - quitter votre foyer\n"
             "  /remove <id> - (propriétaire) retirer un membre"
@@ -1534,7 +1534,7 @@ MESSAGES: dict[str, dict[str, str]] = {
             "👪 Comandos de hogar:\n"
             "  /invite [family] - invitar a una persona (o 'family' para un enlace reutilizable)\n"
             "  /join <code> - unirte a un hogar al que te invitaron\n"
-            "  /bind - vincular este grupo con tu hogar\n"
+            "  /bind - vincular este grupo con tu hogar (solo el titular)\n"
             "  /household - listar miembros del hogar\n"
             "  /leave - salir de tu hogar\n"
             "  /remove <id> - (propietario) quitar un miembro"
@@ -1749,6 +1749,18 @@ MESSAGES: dict[str, dict[str, str]] = {
         "zh": "请在要连接的群组中使用 /bind。",
         "fr": "Utilisez /bind dans le groupe que vous souhaitez connecter.",
         "es": "Usa /bind dentro del grupo que quieres conectar.",
+    },
+    "group.bind.owner_required": {
+        "en": "Only the household owner can connect a group.",
+        "zh": "只有户主可以关联群聊。",
+        "fr": "Seul le propriétaire du foyer peut associer un groupe.",
+        "es": "Solo la persona propietaria del hogar puede vincular un grupo.",
+    },
+    "group.bind.conflict": {
+        "en": "This group is already connected to another household.",
+        "zh": "此群聊已关联其他家庭。",
+        "fr": "Ce groupe est déjà associé à un autre foyer.",
+        "es": "Este grupo ya está vinculado a otro hogar.",
     },
     "group.bind.member_required": {
         "en": "Join or create a household in private chat before using /bind.",
