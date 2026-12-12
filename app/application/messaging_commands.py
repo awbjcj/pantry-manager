@@ -5,6 +5,11 @@ from __future__ import annotations
 from sqlmodel import select
 
 from app.commands import CommandError, parse_digest_at, parse_lang, parse_tz
+from app.group_service import (
+    GroupBindingConflict,
+    GroupBindingUnauthorized,
+    claim_binding,
+)
 from app.i18n import t
 from app.invite_service import (
     AlreadyMember,
@@ -273,31 +278,30 @@ async def run_identity_command(runtime, session, incoming, *, operation):
                     )
                     text = t("messaging.removed", user.lang if user else "en")
                 else:
-                    if incoming.conversation.kind != "shared" or user.role != "owner":
+                    if incoming.conversation.kind != "shared":
                         raise MessagingError(
                             ErrorCode.FORBIDDEN,
-                            "Only the household owner can bind a shared conversation",
+                            t("group.bind.group_only", user.lang),
                         )
-                    key = (
-                        incoming.actor.connection_id,
-                        incoming.conversation.external_conversation_id,
-                    )
-                    existing = session.get(ConversationBinding, key)
-                    if existing and existing.household_id != user.household_id:
-                        raise MessagingError(
-                            ErrorCode.CONFLICT,
-                            "Conversation already belongs to another household",
-                        )
-                    if existing is None:
-                        session.add(
+                    try:
+                        claim_binding(
+                            session,
                             ConversationBinding(
-                                connection_id=key[0],
-                                external_conversation_id=key[1],
+                                connection_id=incoming.actor.connection_id,
+                                external_conversation_id=incoming.conversation.external_conversation_id,
                                 household_id=user.household_id,
                                 bound_by_user_id=user.id,
-                            )
+                            ),
                         )
-                    text = t("messaging.bound", user.lang if user else "en")
+                    except GroupBindingUnauthorized as exc:
+                        raise MessagingError(
+                            ErrorCode.FORBIDDEN, t("group.bind.owner_required", user.lang)
+                        ) from exc
+                    except GroupBindingConflict as exc:
+                        raise MessagingError(
+                            ErrorCode.CONFLICT, t("group.bind.conflict", user.lang)
+                        ) from exc
+                    text = t("messaging.bound", user.lang)
             if user:
                 session.add(user)
     except (MessagingError, CommandError, InviteError) as exc:

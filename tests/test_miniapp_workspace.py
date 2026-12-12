@@ -631,6 +631,18 @@ async def test_group_binding_verifies_telegram_admin_membership(kitchen):
             assert session.get(GroupBinding, -100123).household_id == 1
 
 
+async def test_telegram_admin_without_household_ownership_cannot_bind(kitchen):
+    with kitchen.sessions() as session:
+        user = session.get(User, 42)
+        user.role = "member"
+        session.commit()
+    async with TestClient(TestServer(kitchen.app)) as client:
+        result = await action(client, kind="command", command="bind", text="-100123")
+        assert t("group.bind.owner_required", "en") in result["cards"][-1]["text"]
+        with kitchen.sessions() as session:
+            assert session.get(GroupBinding, -100123) is None
+
+
 @pytest.mark.asyncio
 async def test_receipt_rejects_unsupported_and_oversize_files(kitchen):
     async with TestClient(TestServer(kitchen.app)) as client:

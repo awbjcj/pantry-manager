@@ -76,6 +76,8 @@ message from the Slack account you entered. Tap **Refresh status**, then **Enabl
 
 Use direct messages or `/food pantry`, `/food add ...`, etc. For a shared
 conversation, invite the bot and send `/food bind` as the household owner.
+Repeating the command keeps the original binding. Another household cannot
+claim the conversation.
 Other members must independently join the same household. Channel history scopes
 let the bot receive subscribed messages only where Slack grants it access; the
 application still checks the household binding and sender on every event.

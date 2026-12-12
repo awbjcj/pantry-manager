@@ -55,6 +55,21 @@ from tests.test_messaging import NOW, event, member
 from tests.test_messaging import state as state  # noqa: PLC0414 - import pytest fixture
 
 
+async def test_managed_conversation_requires_an_owner_to_bind(state):
+    actor = member(state)
+    with state.session_factory() as session:
+        user = session.get(User, actor.id)
+        user.role = "member"
+        session.commit()
+    shared = ConversationRef(connection_id="s", external_conversation_id="C1", kind="shared")
+    request = event("/bind", channel="C1")
+    await state.process(
+        request.model_copy(update={"conversation": shared}), operation="member-bind"
+    )
+    with state.session_factory() as session:
+        assert session.get(ConversationBinding, ("s", "C1")) is None
+
+
 async def test_repeated_bind_keeps_the_same_household(state):
     owner = member(state)
     member(state, event(user="U2", channel="D2"))

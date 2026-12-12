@@ -7,7 +7,7 @@ import pytest
 from sqlmodel import Session, SQLModel, create_engine
 
 from app import handler_support
-from app.group_service import bind_group
+from app.group_service import GroupBindingConflict, GroupBindingUnauthorized, bind_group
 from app.handlers.household import handle_bind, handle_invite, handle_join
 from app.handlers.meta import handle_photo
 from app.invite_service import leave_household
@@ -42,6 +42,7 @@ def session():
                 telegram_id=2,
                 chat_id=2,
                 household_id=second.id,
+                role="owner",
                 created_at=datetime.now(UTC),
             )
         )
@@ -62,7 +63,7 @@ def _msg(text: str, *, user_id: int = 1, chat_id: int = -100, chat_type="group")
     return msg
 
 
-def test_binding_is_idempotent_and_can_be_rebound(session):
+def test_binding_is_idempotent_and_cannot_be_reassigned(session):
     user = session.get(User, 1)
     other = session.get(User, 2)
     assert user is not None
@@ -75,6 +76,7 @@ def test_binding_is_idempotent_and_can_be_rebound(session):
         bound_by_user_id=user.telegram_id,
         created_at=datetime.now(UTC),
     )
+    created_at = first.binding.created_at
     repeated = bind_group(
         session,
         chat_id=-100,
@@ -85,16 +87,46 @@ def test_binding_is_idempotent_and_can_be_rebound(session):
     assert first.created is True
     assert repeated.created is False
 
-    rebound = bind_group(
-        session,
-        chat_id=-100,
-        household_id=other.household_id,
-        bound_by_user_id=other.telegram_id,
-        created_at=datetime.now(UTC),
-    )
-    assert rebound.created is False
-    assert rebound.binding.household_id == other.household_id
-    assert rebound.binding.bound_by_user_id == other.telegram_id
+    assert repeated.binding.created_at == created_at
+    with pytest.raises(GroupBindingConflict):
+        bind_group(
+            session, chat_id=-100, household_id=other.household_id,
+            bound_by_user_id=other.id, created_at=datetime.now(UTC),
+        )
+    session.rollback()
+    stored = session.get(GroupBinding, -100)
+    assert stored.household_id == user.household_id
+    assert stored.bound_by_user_id == user.id
+
+
+@pytest.mark.parametrize("change", [{"role": "member"}, {"membership_active": False}, {"banned": True}])
+def test_only_an_active_owner_can_create_a_binding(session, change):
+    actor = session.get(User, 1)
+    for field, value in change.items():
+        setattr(actor, field, value)
+    session.commit()
+    with pytest.raises(GroupBindingUnauthorized):
+        bind_group(
+            session, chat_id=-100, household_id=1, bound_by_user_id=1,
+            created_at=datetime.now(UTC),
+        )
+    assert session.get(GroupBinding, -100) is None
+
+
+def test_binding_rechecks_owner_if_membership_changed_in_another_session(session):
+    cached = session.get(User, 1)
+    with Session(session.get_bind()) as other:
+        actor = other.get(User, 1)
+        assert actor is not None
+        actor.membership_active = False
+        other.commit()
+    assert cached.membership_active
+    with pytest.raises(GroupBindingUnauthorized):
+        bind_group(
+            session, chat_id=-100, household_id=1, bound_by_user_id=1,
+            created_at=datetime.now(UTC),
+        )
+    assert session.get(GroupBinding, -100) is None
 
 
 def test_group_authorization_requires_binding_and_matching_membership(session):
@@ -172,7 +204,7 @@ def test_group_callback_rejects_unsupported_chat_type(session, monkeypatch):
     assert handler_support.authorized_callback_query_user(session, cb) is None
 
 
-def test_departing_binder_transfers_reference_to_owner(session):
+def test_departing_legacy_binder_transfers_reference_to_owner(session):
     owner = session.get(User, 1)
     assert owner is not None
     member = User(
@@ -184,13 +216,14 @@ def test_departing_binder_transfers_reference_to_owner(session):
     )
     session.add(member)
     session.commit()
-    bind_group(
-        session,
+    # Groups bound by a non-owner under the old policy remain usable.
+    session.add(GroupBinding(
         chat_id=-100,
         household_id=owner.household_id,
         bound_by_user_id=member.id,
         created_at=datetime.now(UTC),
-    )
+    ))
+    session.commit()
 
     leave_household(session, telegram_user_id=member.id)
 
@@ -200,7 +233,7 @@ def test_departing_binder_transfers_reference_to_owner(session):
 
 
 @pytest.mark.asyncio
-async def test_bind_handler_connects_group_for_existing_member(session, monkeypatch):
+async def test_bind_handler_connects_group_for_owner_and_rejects_takeover(session, monkeypatch):
     monkeypatch.setattr(handler_support, "ALLOWED_TELEGRAM_USER_ID", 1)
     msg = _msg("/bind")
     await handle_bind(msg, session_factory=_factory(session))
@@ -208,6 +241,19 @@ async def test_bind_handler_connects_group_for_existing_member(session, monkeypa
     assert binding is not None
     assert binding.bound_by_user_id == 1
     assert "bound" in msg.answer.await_args.args[0]
+    other = _msg("/bind", user_id=2)
+    await handle_bind(other, session_factory=_factory(session))
+    assert "another household" in other.answer.await_args.args[0]
+    assert session.get(GroupBinding, -100).bound_by_user_id == 1
+
+
+async def test_bind_member_receives_owner_requirement(session):
+    session.add(User(telegram_id=3, household_id=1, role="member", created_at=datetime.now(UTC)))
+    session.commit()
+    msg = _msg("/bind", user_id=3)
+    await handle_bind(msg, session_factory=_factory(session))
+    assert "household owner" in msg.answer.await_args.args[0]
+    assert session.get(GroupBinding, -100) is None
 
 
 @pytest.mark.asyncio

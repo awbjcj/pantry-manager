@@ -30,7 +30,7 @@ export const features: Feature[] = [
   { command: 'join', group: 'householdGroup', input: 'code', hosted: true },
   { command: 'leave', group: 'householdGroup', hosted: true, confirm: true },
   { command: 'remove', group: 'householdGroup', input: 'member', hosted: true, owner: true, confirm: true },
-  { command: 'bind', group: 'householdGroup', input: 'groupId', hosted: true, confirm: true },
+  { command: 'bind', group: 'householdGroup', input: 'groupId', hosted: true, owner: true, confirm: true },
   { command: 'tz', group: 'settingsGroup', input: 'zone' },
   { command: 'lang', group: 'settingsGroup', input: 'language' },
   { command: 'digest_at', group: 'settingsGroup', input: 'hour' },

@@ -339,6 +339,16 @@ test('checkout outside Telegram explains how to pay and keeps the actual plan', 
   await expect(page.locator('.plan-option').first()).toContainText('Current plan')
 })
 
+for (const role of ['owner', 'member']) {
+  test(`group binding visibility for a hosted ${role}`, async ({ page }) => {
+    await mockKitchen(page, { role })
+    await openKitchen(page)
+    await page.getByRole('group', { name: 'Kitchen categories' }).getByRole('button', { name: 'Household', exact: true }).click()
+    const bind = page.getByRole('button', { name: 'Connect a Telegram group', exact: true })
+    await expect(bind).toHaveCount(role === 'owner' ? 1 : 0)
+  })
+}
+
 test('local mode hides hosted features and member mode hides owner actions', async ({ page }) => {
   await mockKitchen(page, { hosted: false, role: 'member' })
   await expect(page.getByRole('navigation').getByRole('button', { name: 'Plans', exact: true })).not.toBeVisible()

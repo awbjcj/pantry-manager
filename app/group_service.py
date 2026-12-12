@@ -3,9 +3,10 @@ from __future__ import annotations
 from dataclasses import dataclass
 from datetime import datetime
 
+from sqlalchemy.dialects.sqlite import insert
 from sqlmodel import Session, select
 
-from app.models import GroupBinding, User
+from app.models import ConversationBinding, GroupBinding, User
 
 
 class GroupBindingError(ValueError):
@@ -13,6 +14,10 @@ class GroupBindingError(ValueError):
 
 
 class GroupBindingUnauthorized(GroupBindingError):
+    pass
+
+
+class GroupBindingConflict(GroupBindingError):
     pass
 
 
@@ -26,6 +31,34 @@ def get_group_binding(session: Session, *, chat_id: int) -> GroupBinding | None:
     return session.get(GroupBinding, chat_id)
 
 
+def claim_binding(session: Session, binding: GroupBinding | ConversationBinding) -> bool:
+    """Stage an owner-only, first-writer-wins binding. The caller owns the transaction."""
+    actor = session.get(User, binding.bound_by_user_id, populate_existing=True)
+    if (
+        actor is None
+        or actor.banned
+        or not actor.membership_active
+        or actor.role != "owner"
+        or actor.household_id != binding.household_id
+    ):
+        raise GroupBindingUnauthorized("only an active household owner can bind a chat")
+
+    # Never overwrite a concurrent claim, even when two owners bind at once.
+    statement = insert(type(binding)).values(**binding.model_dump()).on_conflict_do_nothing()
+    result = session.connection().execute(statement)
+    if result.rowcount:
+        return True
+    if isinstance(binding, GroupBinding):
+        existing = get_group_binding(session, chat_id=binding.chat_id)
+    else:
+        existing = session.get(
+            ConversationBinding, (binding.connection_id, binding.external_conversation_id)
+        )
+    if existing is None or existing.household_id != binding.household_id:
+        raise GroupBindingConflict("conversation already belongs to another household")
+    return False
+
+
 def bind_group(
     session: Session,
     *,
@@ -34,34 +67,17 @@ def bind_group(
     bound_by_user_id: int,
     created_at: datetime,
 ) -> BindResult:
-    actor = session.get(User, bound_by_user_id)
-    if (
-        actor is None
-        or actor.banned
-        or actor.household_id != household_id
-    ):
-        raise GroupBindingUnauthorized("binder is not an active household member")
-
-    existing = get_group_binding(session, chat_id=chat_id)
-    if existing is not None:
-        existing.household_id = household_id
-        existing.bound_by_user_id = bound_by_user_id
-        existing.created_at = created_at
-        session.add(existing)
-        session.commit()
-        session.refresh(existing)
-        return BindResult(existing, created=False)
-
     binding = GroupBinding(
         chat_id=chat_id,
         household_id=household_id,
         bound_by_user_id=bound_by_user_id,
         created_at=created_at,
     )
-    session.add(binding)
+    created = claim_binding(session, binding)
     session.commit()
-    session.refresh(binding)
-    return BindResult(binding, created=True)
+    stored = get_group_binding(session, chat_id=chat_id)
+    assert stored is not None
+    return BindResult(stored, created=created)
 
 
 def transfer_group_bindings(

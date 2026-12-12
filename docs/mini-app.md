@@ -34,7 +34,7 @@ stays in the form.
 | Meals | Recipe choices, alternatives, refinement, feedback, saving, shopping, cooked-meal confirmation and history | `/cook`, `/shopping`, `/favorites`, `/history` and recipe buttons |
 | Planning | View the current plan, generate 3–7 days, swap meals, add missing ingredients, cancel, export an `.ics` calendar | `/plan`, `/calendar` and plan buttons |
 | Preferences | Dietary preferences, exclusions, cuisines, cooking time, language, AI provider, time zone, daily digest hour | `/prefs`, `/lang`, `/llm`, `/tz`, `/digest_at` |
-| Household | Members, single-use/reusable invitations, join, leave, owner-only member removal, connect a Telegram group | `/household`, `/invite`, `/join`, `/leave`, `/remove`, `/bind` |
+| Household | Members, single-use/reusable invitations, join, leave, owner-only member removal and Telegram group binding (also requires group admin rights) | `/household`, `/invite`, `/join`, `/leave`, `/remove`, `/bind` |
 | Account and help | Quota, plans/top-ups, billing details, renewal cancellation, onboarding, help, natural-language requests | `/quota`, `/buy`, `/billing`, `/start`, `/help` and free text |
 
 Household and billing tools are available in hosted mode. The same rules apply
