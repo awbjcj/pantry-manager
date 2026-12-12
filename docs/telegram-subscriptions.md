@@ -21,6 +21,11 @@ The Family plan renews every 30 days. Each time, your household gets 100 receipt
 scans, 300 AI actions such as finding recipes, and room for up to 10 members.
 Each household can have one active Family plan.
 
+A recipe search, request for more recipes, meal plan or meal swap uses AI
+actions only when it produces a usable result. A plan with at least one meal
+counts as one plan. The number of actions depends on the task and provider.
+Interpreting a free-text message is a separate action.
+
 ## Subscribe in the Mini App
 
 If the bot has an **Open app** menu button:

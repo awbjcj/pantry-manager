@@ -247,11 +247,12 @@ async def run_cook_and_render(
         message_id = cook.message_id
         today = now_provider(user_tz).date()
         now = now_provider(user_tz)
+        provider = user.llm_provider
         decision = admit(
             session,
             household_id=household_id,
             op="cook",
-            provider=user.llm_provider,
+            provider=provider,
             now=now,
         )
         if not decision.allowed:
@@ -273,6 +274,10 @@ async def run_cook_and_render(
                 ),
             ]
         )
+        cost_before = cook.llm_cost_micros_usd or 0
+        # Release any admission writes before waiting on a provider.
+        session.commit()
+        cards = []
         try:
             cards = await run_cook(
                 session,
@@ -307,8 +312,9 @@ async def run_cook_and_render(
                 session,
                 household_id=household_id,
                 op="cook",
-                provider=user.llm_provider,
-                cost_micros=cook.llm_cost_micros_usd,
+                provider=provider,
+                cost_micros=max(0, (cook.llm_cost_micros_usd or 0) - cost_before),
+                charge_action=bool(cards),
                 now=now,
             )
 

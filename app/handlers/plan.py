@@ -103,12 +103,20 @@ async def handle_plan(
             return
         profile = profile_from_household(household)
         now = now_provider(user.tz)
+        # A commit can reload changed membership or provider settings mid-search.
+        household_id, provider = user.household_id, user.llm_provider
         decision = admit(
             session,
-            household_id=user.household_id,
+            household_id=household_id,
             op="plan",
-            provider=user.llm_provider,
+            provider=provider,
             now=now,
+        )
+        selected_composer = composer.for_provider(provider) if decision.allowed else None
+        source = (
+            _plan_source(recipe_sources, clients, user)
+            if decision.allowed
+            else ChainedRecipeSource(list(recipe_sources))
         )
         # Admission may have flushed new quota rows. Release SQLite's writer
         # lock before waiting for the composer and recipe providers.
@@ -117,26 +125,19 @@ async def handle_plan(
         had_active = (
             session.exec(
                 select(MealPlan).where(
-                    MealPlan.household_id == user.household_id,
+                    MealPlan.household_id == household_id,
                     MealPlan.status == "active",
                 )
             ).first()
             is not None
         )
-        selected_composer = (
-            composer.for_provider(user.llm_provider) if decision.allowed else None
-        )
-        source = (
-            _plan_source(recipe_sources, clients, user)
-            if decision.allowed
-            else ChainedRecipeSource(list(recipe_sources))
-        )
         if not decision.allowed:
             await msg.reply(t("quota.degraded.plan", user.lang))
+        entries = []
         try:
             plan, entries = await build_plan(
                 session,
-                household_id=user.household_id,
+                household_id=household_id,
                 days=days,
                 profile=profile,
                 composer=selected_composer,
@@ -150,6 +151,7 @@ async def handle_plan(
             await finish_progress(progress, msg, t("plan.not_enough", user.lang))
             return
         except Exception as exc:  # noqa: BLE001 - /plan must never crash the bot
+            session.rollback()
             log.warning(
                 "plan_build_failed",
                 extra={"user_id": user.id, "error_class": type(exc).__name__},
@@ -158,18 +160,19 @@ async def handle_plan(
                 progress, msg, "couldn't build a plan right now - try /plan again"
             )
             return
+        finally:
+            commit(
+                session,
+                household_id=household_id,
+                op="plan",
+                provider=provider,
+                cost_micros=source.reported_cost_micros,
+                charge_action=decision.allowed and bool(entries),
+                now=now,
+            )
         if not entries:
             await finish_progress(progress, msg, t("plan.not_enough", user.lang))
             return
-        if decision.allowed:
-            commit(
-                session,
-                household_id=user.household_id,
-                op="plan",
-                provider=user.llm_provider,
-                cost_micros=plan.cost_micros_usd,
-                now=now,
-            )
 
         candidates = [
             ScoredCandidate.model_validate_json(entry.recipe_json) for entry in entries

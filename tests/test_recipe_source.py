@@ -454,6 +454,27 @@ async def test_llm_recipe_source_omits_household_taste_when_no_steering():
     assert "household_taste" not in prompt
 
 
+@pytest.mark.parametrize("fail_regeneration", [False, True])
+async def test_llm_recipe_source_keeps_spend_when_followup_fails(fail_regeneration):
+    class Recipe(_FakeRecipeLLM):
+        async def fetch_recipes(self, *, prompt):
+            if self.calls:
+                raise RuntimeError("regeneration failed")
+            return await super().fetch_recipes(prompt=prompt)
+
+    class Nutrition:
+        async def score(self, *, prompt):
+            raise RuntimeError("nutrition failed")
+
+    source = LlmRecipeSource(recipe_llm=Recipe(), nutrition_llm=Nutrition())
+    results, cost = await source.search(RecipeCriteria(
+        include_ingredients=["rice"], purpose=Purpose.SURPRISE,
+        exclude_ingredients=["carrot"] if fail_regeneration else [],
+    ))
+    assert results == []
+    assert cost == 1000
+
+
 @pytest.mark.asyncio
 async def test_llm_recipe_source_skips_paid_calls_when_budget_exhausted():
     recipe = _FakeRecipeLLM()
