@@ -112,30 +112,35 @@ async def test_tier_change_refuses_to_overwrite_a_live_paid_subscription(factory
         assert effective_tier(sub) == "family"
 
 
-@pytest.mark.asyncio
-async def test_refund_retry_does_not_call_the_rail_twice(factory):
+def _purchase(factory, charge, now, *, first=True):
     with factory() as db:
         record_payment(
             db,
             household_id=1,
-            charge_id="charge-1",
+            charge_id=charge,
             kind="subscription",
             sku="family_monthly",
             stars=500,
             payer_telegram_id=42,
             payload_json="{}",
-            now=NOW,
+            now=now,
         )
         apply_subscription(
             db,
             household_id=1,
             sku=SKUS["family_monthly"],
-            charge_id="charge-1",
+            charge_id=charge,
             payer_telegram_id=42,
-            expires_at=NOW + timedelta(days=30),
-            now=NOW,
+            expires_at=now + timedelta(days=30),
+            now=now,
+            is_first_recurring=first,
         )
         db.commit()
+
+
+@pytest.mark.asyncio
+async def test_refund_retry_does_not_call_the_rail_twice(factory):
+    _purchase(factory, "charge-1", NOW)
     payments = FakePaymentProvider()
     for _ in range(2):
         await handle_refund(
@@ -148,6 +153,72 @@ async def test_refund_retry_does_not_call_the_rail_twice(factory):
     with factory() as db:
         assert find_event(db, charge_id="refund:charge-1") is not None
         assert effective_tier(db.get(Subscription, 1)) == "free"
+
+
+@pytest.mark.parametrize("renewal_timing", ["before", "during"])
+async def test_refund_only_revokes_the_matching_term(factory, renewal_timing):
+    _purchase(factory, "first", NOW)
+    renewal_time = NOW + timedelta(days=29)
+
+    class Payments(FakePaymentProvider):
+        async def refund(self, *, user_id, charge_id):
+            if charge_id == "first" and renewal_timing == "during":
+                _purchase(factory, "renewal", renewal_time, first=False)
+            return await super().refund(user_id=user_id, charge_id=charge_id)
+
+    if renewal_timing == "before":
+        _purchase(factory, "renewal", renewal_time, first=False)
+    payments = Payments()
+    for charge in ("first", "renewal"):
+        msg = _message(f"/refund {charge}")
+        await handle_refund(
+            msg, session_factory=factory, now_provider=lambda _tz: renewal_time,
+            payments=payments,
+        )
+        with factory() as db:
+            sub = db.get(Subscription, 1)
+            assert find_event(db, charge_id=f"refund:{charge}") is not None
+            if charge == "first":
+                assert "tier unchanged" in msg.answer.await_args.args[0]
+                assert sub.telegram_charge_id == "first"
+                assert sub.period_charge_id == "renewal"
+                assert sub.seat_cap == 10 and effective_tier(sub) == "family"
+            else:
+                assert sub.seat_cap == 2 and effective_tier(sub) == "free"
+    assert payments.refunds == [(42, "first"), (42, "renewal")]
+
+
+async def test_unlinked_legacy_paid_term_requires_review_before_refund(factory):
+    _purchase(factory, "first", NOW)
+    with factory() as db:
+        sub = db.get(Subscription, 1)
+        sub.period_charge_id = None
+        db.commit()
+    payments = FakePaymentProvider()
+    msg = _message("/refund first")
+    await handle_refund(
+        msg, session_factory=factory, now_provider=lambda _tz: NOW, payments=payments
+    )
+    assert payments.refunds == []
+    assert "Review" in msg.answer.await_args.args[0]
+    with factory() as db:
+        assert find_event(db, charge_id="refund:first") is None
+        assert effective_tier(db.get(Subscription, 1)) == "family"
+
+
+async def test_refund_does_not_revoke_subsequent_operator_grant(factory):
+    _purchase(factory, "old", NOW)
+    now = NOW + timedelta(days=31)
+    await handle_tier(
+        _message("/tier 42 unlimited"), session_factory=factory, now_provider=lambda _tz: now
+    )
+    await handle_refund(
+        _message("/refund old"), session_factory=factory, now_provider=lambda _tz: now,
+        payments=FakePaymentProvider(),
+    )
+    with factory() as db:
+        assert effective_tier(db.get(Subscription, 1)) == "unlimited"
+        assert find_event(db, charge_id="refund:old") is not None
 
 
 @pytest.mark.asyncio

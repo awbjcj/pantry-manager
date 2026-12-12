@@ -10,11 +10,16 @@ from aiogram import Dispatcher
 from aiogram.filters import Command
 from sqlmodel import select
 
-from app.billing.entitlement import apply_refund, apply_topup, revoke_topup
+from app.billing.entitlement import (
+    apply_refund,
+    apply_topup,
+    has_active_paid_subscription,
+    revoke_topup,
+)
 from app.billing.ledger import find_event, record_payment, revenue_stars
 from app.billing.plans import PlanTier, Sku, sku_for
 from app.messaging.identity_service import telegram_user
-from app.models import Household, PaymentEvent
+from app.models import Household, PaymentEvent, Subscription
 from app.operator.auth import require_operator
 from app.operator.queries import describe_household
 from app.operator.tiers import (
@@ -203,6 +208,18 @@ async def handle_refund(msg, *, session_factory, now_provider, payments=None):
         original_kind = original.kind
         stars = original.stars
         purchased_at = original.created_at
+        if original_kind == "subscription":
+            sub = session.get(Subscription, household_id)
+            if (
+                sub is not None
+                and has_active_paid_subscription(sub, now=now_provider("UTC"))
+                and not sub.period_charge_id
+            ):
+                await msg.answer(
+                    "Current paid term has no verified charge ID. Review the "
+                    "subscription history before refunding. No refund was sent."
+                )
+                return
     topup = sku_for(sku) if original_kind == "topup" else None
     if original_kind == "topup" and (topup is None or topup.kind != "topup"):
         await msg.answer("unknown top-up SKU, review the original grant before refunding")
@@ -226,8 +243,11 @@ async def handle_refund(msg, *, session_factory, now_provider, payments=None):
         if not recorded:
             await msg.answer(f"{charge_id} was already refunded")
             return
+        downgraded = False
         if topup is None:
-            apply_refund(session, household_id=household_id, now=now)
+            downgraded = apply_refund(
+                session, household_id=household_id, charge_id=charge_id, now=now
+            )
         else:
             revoke_topup(
                 session,
@@ -237,7 +257,7 @@ async def handle_refund(msg, *, session_factory, now_provider, payments=None):
                 now=now,
             )
         session.commit()
-    outcome = "downgraded" if topup is None else "tier unchanged"
+    outcome = "downgraded" if downgraded else "tier unchanged"
     await msg.answer(f"refunded {charge_id}; household {household_id} {outcome}")
 
 

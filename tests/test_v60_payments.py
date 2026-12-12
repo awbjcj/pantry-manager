@@ -195,6 +195,23 @@ async def test_renewal_preserves_cancellation_reference_but_new_purchase_replace
         msg.answer.assert_awaited_once()
         with factory() as db:
             assert db.get(Subscription, 1).telegram_charge_id == expected
+            assert db.get(Subscription, 1).period_charge_id == charge
+
+
+async def test_late_payment_is_recorded_without_replacing_a_newer_term(factory):
+    renewal = _message(1, charge="new")
+    renewal.successful_payment.subscription_expiration_date = int(
+        (NOW + timedelta(days=60)).timestamp()
+    )
+    for msg in [renewal, _message(1, charge="old")]:
+        await handle_successful_payment(
+            msg, session_factory=factory, now_provider=lambda _tz: NOW
+        )
+    with factory() as db:
+        assert find_event(db, charge_id="old") is not None
+        sub = db.get(Subscription, 1)
+        assert sub.period_charge_id == sub.telegram_charge_id == "new"
+        assert sub.period_end == NOW.replace(tzinfo=None) + timedelta(days=60)
 
 
 @pytest.mark.asyncio

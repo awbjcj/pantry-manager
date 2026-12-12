@@ -154,8 +154,20 @@ The command resolves the target user's household because quota is pooled. Every
 change is recorded in the payment ledger as a zero-Star operator grant.
 `unlimited` never expires and bypasses quota admission while usage and cost are
 still recorded. Operator-comped `family` access defaults to 30 days. Tier
-replacement is refused while a live paid subscription exists; refund or cancel
-that subscription first so billing and access cannot drift apart.
+replacement is refused during a paid term. Cancelling renewal keeps access
+until expiry.
+
+`/refund <telegram_payment_charge_id>` refunds the specified charge. Only the
+charge funding the current term can downgrade the household. An earlier refund
+leaves renewals and later grants intact. The original charge used to cancel
+renewal may differ from the current charge.
+
+Migration `94083f6eac9f` leaves legacy term links empty. If an active paid term
+has no verified charge ID, the bot stops before sending a subscription refund.
+Compare the payer, household, receipt and term with the provider's records.
+Do not guess from the first charge or ledger timestamps. A subsequent renewal
+records the new link automatically. Once links exist, rollback requires a
+matching database backup and application version.
 
 ## v6.0 go-live checklist
 
