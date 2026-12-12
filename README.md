@@ -299,7 +299,7 @@ inventing those facts. The new history starts after migration `0023_pantry_outco
 | `ENV`                      | No                   | `dev`                       | Set to `prod` for JSON-structured logs                                                                                                                                                       |
 
 Model defaults and Standard API token prices, in USD per million tokens,
-as of November 27, 2026.
+as of November 27, 2026, with [Astra 6.3](https://developers.openai.com/api/docs/models/gpt-6.3-astra) updated December 12.
 
 | Model | Use | Input | Output |
 | --- | --- | ---: | ---: |
@@ -311,7 +311,7 @@ as of November 27, 2026.
 | `gpt-6.1-terra` | Default for OpenAI receipts, recipes, and search | $1.00 | $5.00 |
 | `gpt-6-luna` | Default for OpenAI text | $0.10 | $0.50 |
 | `gpt-6.2-sol` | OpenAI override | $2.00 | $10.00 |
-| `gpt-6.2-astra` | OpenAI override | $8.00 | $40.00 |
+| `gpt-6.3-astra` | OpenAI override | $8.00 | $40.00 |
 | `gemini-4-hydrogen` | Default for Gemini receipts, recipes, and search | $1.50 | $7.50 |
 | `gemini-3.5-flash-lite` | Default for Gemini text | $0.30 | $2.50 |
 | `gemini-4-neon` | Gemini override | $3.00 | $15.00 |

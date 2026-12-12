@@ -249,6 +249,144 @@ async def test_plan_and_swap_only_use_stock_available_on_meal_day(seeded_pantry)
         assert json.loads(updated.shopping_json) == ["beans"]
 
 
+async def test_plan_reserves_one_lot_per_ingredient_in_expiry_order(seeded_pantry):
+    from app.plan_service import build_plan, swap_day
+
+    today = date(2026, 7, 9)
+    source = FakeRecipeSource([
+        [_sourced(str(i), ingredients=[food], external_id=str(i))]
+        for i, food in enumerate(("yogurt", "rice", "yogurt", "yogurt", "yogurt"))
+    ])
+    with seeded_pantry() as db:
+        # The original yogurt expires on day 1. Only this lot lasts through day 2.
+        db.add(PantryItem(
+            household_id=1, raw_name="Yogurt", normalized_name="yogurt",
+            purchased_on=today, shelf_life_days=7, expires_on=today + timedelta(days=7),
+            shelf_life_source="llm", ingest_shelf_life_source="llm",
+            created_via="manual", created_at=datetime.now(UTC),
+        ))
+        specs = [DaySpec(day_index=i, feature_items=["yogurt"]) for i in range(4)]
+        plan, entries = await build_plan(
+            db, household_id=1, days=4, profile=_profile(), source=source,
+            composer=FakeComposer(specs=specs), today=today, chat_id=1,
+            cost_ceiling_micros=1_000_000, created_at=datetime.now(UTC),
+        )
+        assert [json.loads(e.shopping_json) for e in entries] == [[], [], [], ["yogurt"]]
+        updated = await swap_day(
+            db, plan=plan, entry=entries[2], profile=_profile(), source=source,
+            today=today, cost_ceiling_micros=1_000_000,
+        )
+        assert updated is not None and json.loads(updated.shopping_json) == []
+        assert source.calls[-1].include_ingredients == ["yogurt"]
+
+
+async def test_swap_updates_later_shopping_without_replacing_later_meals(seeded_pantry):
+    from app.plan_service import build_plan, swap_day
+
+    today = date(2026, 7, 9)
+    source = FakeRecipeSource([
+        [_sourced("Rice", ingredients=["rice"], external_id="A")],
+        [_sourced("Bowl", ingredients=["rice", "beans"], external_id="B")],
+        [_sourced("Beans", ingredients=["beans"], external_id="C")],
+    ])
+    with seeded_pantry() as db:
+        plan, entries = await build_plan(
+            db, household_id=1, days=2, profile=_profile(), source=source,
+            composer=FakeComposer(specs=[DaySpec(day_index=i) for i in range(2)]),
+            today=today, chat_id=1, cost_ceiling_micros=1_000_000, created_at=datetime.now(UTC),
+        )
+        assert json.loads(entries[1].shopping_json) == ["rice"]
+        later_meal = entries[1].recipe_json
+        await swap_day(
+            db, plan=plan, entry=entries[0], profile=_profile(), source=source,
+            today=today, cost_ceiling_micros=1_000_000,
+        )
+        assert entries[1].recipe_json == later_meal
+        assert json.loads(entries[1].shopping_json) == ["beans"]
+
+
+@pytest.mark.parametrize("operation", ["build", "swap"])
+async def test_shopping_uses_stock_when_search_finishes(seeded_pantry, operation):
+    from app.plan_service import build_plan, swap_day
+
+    today = date(2026, 7, 9)
+
+    class ChangingSource(FakeRecipeSource):
+        async def search(self, criteria, *, remaining_cost_micros=None):
+            # On the last lookup another member consumes tomorrow's beans
+            # and corrects the identity of today's yogurt.
+            if len(self.pages) == 1:
+                with seeded_pantry() as other:
+                    stock = {i.normalized_name: i for i in other.exec(select(PantryItem))}
+                    stock["yogurt"].normalized_name = "kefir"
+                    stock["yogurt"].raw_name = "Kefir"
+                    mark_eaten(other, household_id=1, item_id=stock["beans"].id, today=today)
+            return await super().search(criteria, remaining_cost_micros=remaining_cost_micros)
+
+    yogurt = [_sourced("Yogurt", ingredients=["yogurt"], external_id="Y")]
+    beans = [_sourced("Beans", ingredients=["beans"], external_id="B")]
+    rice = [_sourced("Rice", ingredients=["rice"], external_id="R")]
+    source = ChangingSource([yogurt, beans]) if operation == "build" else FakeRecipeSource([rice, beans])
+    with seeded_pantry() as db:
+        # Keep a live ORM reference across the await to expose stale identity-map reads.
+        item = db.exec(select(PantryItem).where(PantryItem.normalized_name == "yogurt")).one()
+        plan, entries = await build_plan(
+            db, household_id=1, days=2, profile=_profile(), source=source,
+            composer=FakeComposer(specs=[DaySpec(day_index=i) for i in range(2)]),
+            today=today, chat_id=1, cost_ceiling_micros=1_000_000, created_at=datetime.now(UTC),
+        )
+        if operation == "swap":
+            assert item.normalized_name == "yogurt"
+            assert [json.loads(e.shopping_json) for e in entries] == [[], []]
+            await swap_day(
+                db, plan=plan, entry=entries[0], profile=_profile(), source=ChangingSource([yogurt]),
+                today=today, cost_ceiling_micros=1_000_000,
+            )
+        assert [json.loads(e.shopping_json) for e in entries] == [["yogurt"], ["beans"]]
+
+
+@pytest.mark.parametrize("interruption", ["cancel", "swap"])
+async def test_late_search_cannot_overwrite_a_changed_plan(seeded_pantry, interruption):
+    from app.plan_service import build_plan, cancel_active_plans, swap_day
+
+    today = date(2026, 7, 9)
+
+    def source(title):
+        return FakeRecipeSource([[_sourced(title, ingredients=["rice"], external_id=title)]])
+
+    with seeded_pantry() as db:
+        plan, entries = await build_plan(
+            db, household_id=1, days=1, profile=_profile(), source=source("Original"),
+            composer=FakeComposer(specs=[DaySpec(day_index=0)]), today=today,
+            chat_id=1, cost_ceiling_micros=1_000_000, created_at=datetime.now(UTC),
+        )
+
+        class SlowSource:
+            async def search(self, criteria, *, remaining_cost_micros=None):
+                with seeded_pantry() as other:
+                    if interruption == "cancel":
+                        cancel_active_plans(other, household_id=1)
+                    else:
+                        await swap_day(
+                            other, plan=other.exec(select(MealPlan)).one(),
+                            entry=other.exec(select(MealPlanEntry)).one(),
+                            profile=_profile(), source=source("Winner"), today=today,
+                            cost_ceiling_micros=1_000_000,
+                        )
+                return await source("Late").search(criteria)
+
+        updated = await swap_day(
+            db, plan=plan, entry=entries[0], profile=_profile(), source=SlowSource(),
+            today=today, cost_ceiling_micros=1_000_000,
+        )
+        assert updated is None
+        db.refresh(plan)
+        db.refresh(entries[0])
+        recipe = ScoredCandidate.model_validate_json(entries[0].recipe_json)
+        assert recipe.recipe.title == ("Original" if interruption == "cancel" else "Winner")
+        assert plan.cost_micros_usd == (200 if interruption == "cancel" else 300)
+
+
 @pytest.mark.asyncio
 async def test_build_plan_dedups_recipes_across_days(seeded_pantry):
     from app.plan_service import build_plan

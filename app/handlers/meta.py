@@ -16,7 +16,7 @@ from app.commands import (
 from app.cook.cooked_service import open_sheet
 from app.cook.models import RecipeIngredient
 from app.handlers.cook import handle_cook
-from app.handlers.pantry import _propose_and_send_correction, _run_add_flow
+from app.handlers.pantry import _admit_edit, _propose_and_send_correction, _run_add_flow
 from app.handlers.plan import handle_plan
 from app.i18n import DEFAULT_LANG, t
 from app.ingest_service import DuplicateReceipt, ingest_photo
@@ -95,19 +95,19 @@ async def handle_nl_message(
             return
         session, user, today = ctx.session, ctx.user, _require_today(ctx.today)
         now = now_provider(user.tz)
-        decision = admit(
-            session,
-            household_id=user.household_id,
-            op="chat",
-            provider=user.llm_provider,
-            now=now,
-        )
+        household_id, provider = ctx.authorization.household_id, user.llm_provider
+        decision = admit(session, household_id=household_id, op="chat", provider=provider, now=now)
+        session.commit()
         if not decision.allowed:
             await msg.reply(t("nl.hint", user.lang))
             return
         progress = await start_progress(msg, t("nl.thinking", user.lang))
+        if not ctx.is_current():
+            await clear_progress(progress)
+            return
+        pantry = []
         try:
-            agent = intent_agent.for_provider(user.llm_provider)
+            agent = intent_agent.for_provider(provider)
             pantry = list_active(
                 session,
                 household_id=user.household_id,
@@ -120,14 +120,7 @@ async def handle_nl_message(
                 pantry_names=[i.normalized_name for i in pantry][:MAX_CONTEXT_NAMES],
             )
         except Exception as exc:  # noqa: BLE001 - NL must never break the bot
-            commit(
-                session,
-                household_id=user.household_id,
-                op="chat",
-                provider=user.llm_provider,
-                cost_micros=None,
-                now=now,
-            )
+            intent = None
             log.warning(
                 "nl_intent_failed",
                 extra={
@@ -135,24 +128,20 @@ async def handle_nl_message(
                     "error_class": type(exc).__name__,
                 },
             )
+        commit(session, household_id=household_id, op="chat", provider=provider,
+               cost_micros=None, now=now)
+        if not ctx.is_current():
+            await clear_progress(progress)
+            return
+        if intent is None:
             await finish_progress(progress, msg, t("nl.hint", user.lang))
             return
-        commit(
-            session,
-            household_id=user.household_id,
-            op="chat",
-            provider=user.llm_provider,
-            cost_micros=None,
-            now=now,
-        )
         try:
             await _dispatch_nl_intent(
                 msg,
-                session=session,
+                ctx=ctx,
                 session_factory=session_factory,
                 now_provider=now_provider,
-                user=user,
-                today=today,
                 text=text,
                 intent=intent,
                 pantry=pantry,
@@ -242,11 +231,9 @@ async def _run_plan_from_nl(
 async def _dispatch_nl_intent(
     msg,
     *,
-    session,
+    ctx: handler_support.RequestContext,
     session_factory,
     now_provider,
-    user,
-    today,
     text,
     intent,
     pantry,
@@ -257,6 +244,7 @@ async def _dispatch_nl_intent(
     recipe_sources,
     on_user_created,
 ) -> None:
+    session, user, today = ctx.session, ctx.user, _require_today(ctx.today)
     if intent.kind == "mark" and intent.mark_action and intent.item_name:
         matches = match_items(intent.item_name, pantry)
         if not matches:
@@ -289,15 +277,14 @@ async def _dispatch_nl_intent(
         return
 
     if intent.kind == "add":
-        await clear_progress(progress)
+        now = now_provider(user.tz)
+        provider = _admit_edit(ctx, now)
+        if provider is None:
+            await finish_progress(progress, msg, t("nl.hint", user.lang))
+            return
         await _run_add_flow(
-            msg,
-            session=session,
-            user=user,
-            today=today,
-            raw_text=text,
-            clients=clients,
-            progress=None,
+            msg, ctx=ctx, now=now, provider=provider, raw_text=text,
+            clients=clients, progress=progress,
         )
         return
     if intent.kind == "correct" and intent.item_name:
@@ -318,36 +305,9 @@ async def _dispatch_nl_intent(
                 to_keyboard(picker.rows),
             )
             return
-        now = now_provider(user.tz)
-        decision = admit(
-            session,
-            household_id=user.household_id,
-            op="edit",
-            provider=user.llm_provider,
-            now=now,
-        )
-        if not decision.allowed:
-            await finish_progress(
-                progress, msg, t("quota.degraded.correction", user.lang)
-            )
-            return
-        await clear_progress(progress)
         await _propose_and_send_correction(
-            msg,
-            session=session,
-            user=user,
-            item=matches[0],
-            user_text=text,
-            today=today,
-            clients=clients,
-        )
-        commit(
-            session,
-            household_id=user.household_id,
-            op="edit",
-            provider=user.llm_provider,
-            cost_micros=None,
-            now=now,
+            msg, ctx=ctx, now=now_provider(user.tz), item=matches[0],
+            user_text=text, clients=clients, progress=progress,
         )
         return
     if intent.kind == "shopping" and intent.shopping_action:
@@ -553,18 +513,20 @@ async def handle_prefs(
         parts = (msg.text or "").split(maxsplit=1)
         now = now_provider(user.tz) if now_provider is not None else datetime.now(UTC)
         if len(parts) != 2 or not parts[1].strip():
-            await msg.reply(
-                await _render_preferences(session, user, profile_from_household(household),
-                                          translation_llm=clients.translation, now=now)
-            )
+            text = await _render_preferences(session, user, profile_from_household(household),
+                                             translation_llm=clients.translation, now=now)
+            if ctx.is_current():
+                await msg.reply(text)
             return
+        provider = user.llm_provider
         decision = admit(
             session,
-            household_id=user.household_id,
+            household_id=ctx.authorization.household_id,
             op="edit",
-            provider=user.llm_provider,
+            provider=provider,
             now=now,
         )
+        session.commit()
         if not decision.allowed:
             await msg.reply(
                 await _render_preferences(session, user, profile_from_household(household),
@@ -580,6 +542,7 @@ async def handle_prefs(
                 llm=selected,
                 household=household,
                 sentence=parts[1].strip(),
+                may_update=ctx.is_current,
             )
         except LLMProviderNotConfigured:
             await msg.reply(
@@ -598,18 +561,18 @@ async def handle_prefs(
             return
         commit(
             session,
-            household_id=user.household_id,
+            household_id=ctx.authorization.household_id,
             op="edit",
-            provider=user.llm_provider,
+            provider=provider,
             cost_micros=cost,
             now=now,
         )
-        await msg.reply(
-            t("prefs.updated", user.lang)
-            + "\n\n"
-            + await _render_preferences(session, user, profile,
-                                        translation_llm=clients.translation, now=now)
-        )
+        if profile is None:
+            return
+        text = await _render_preferences(session, user, profile,
+                                         translation_llm=clients.translation, now=now)
+        if ctx.is_current():
+            await msg.reply(t("prefs.updated", user.lang) + "\n\n" + text)
 
 
 def _help_topics_keyboard(lang: str):
@@ -680,13 +643,18 @@ async def handle_photo(
             return
         session, user, today = ctx.session, ctx.user, _require_today(ctx.today)
         now = now_provider(user.tz)
+        authorization = ctx.authorization
+        provider = user.llm_provider
+
         decision = admit(
             session,
-            household_id=user.household_id,
+            household_id=authorization.household_id,
             op="receipt",
-            provider=user.llm_provider,
+            provider=provider,
             now=now,
         )
+        # Admission can create usage rows. Release the SQLite writer before I/O.
+        session.commit()
         if not decision.allowed:
             await msg.reply(
                 t(
@@ -700,29 +668,32 @@ async def handle_photo(
             await msg.reply("send a photo of a receipt")
             return
         file_id = msg.images[-1]
-        log.info(
-            "receipt_ingest_started",
-            extra={"user_id": user.id, "photo_file_id": file_id},
-        )
+        log.info("receipt_ingest_started", extra={"user_id": authorization.user_id})
         progress = await start_progress(msg, t("progress.reading_receipt", user.lang))
         try:
+            if not ctx.is_current():
+                return
             selected_llm = clients.image_for_ingest()
             selected_search = clients.search(user)
+            image_bytes = await photo_downloader(file_id)
+            if not ctx.is_current():
+                return
             summary = await ingest_photo(
                 session,
                 selected_llm,
-                household_id=user.household_id,
+                household_id=authorization.household_id,
                 photo_file_id=file_id,
-                image_bytes=await photo_downloader(file_id),
+                image_bytes=image_bytes,
                 today=today,
                 scanned_at=now.astimezone(UTC),
                 search=selected_search,
+                may_update=ctx.is_current,
             )
         except LLMProviderNotConfigured:
             await finish_progress(
                 progress,
                 msg,
-                f"LLM provider {user.llm_provider!r} is not configured. Use /llm.",
+                f"LLM provider {provider!r} is not configured. Use /llm.",
             )
             return
         except DuplicateReceipt:
@@ -732,8 +703,7 @@ async def handle_photo(
             log.warning(
                 "receipt_ingest_failed",
                 extra={
-                    "user_id": user.id,
-                    "photo_file_id": file_id,
+                    "user_id": authorization.user_id,
                     "error_class": type(exc).__name__,
                 },
             )
@@ -745,12 +715,14 @@ async def handle_photo(
             return
         commit(
             session,
-            household_id=user.household_id,
+            household_id=authorization.household_id,
             op="receipt",
-            provider=user.llm_provider,
+            provider=provider,
             cost_micros=summary.cost_micros_usd,
             now=now,
         )
+        if not ctx.is_current():
+            return
         log.info(
             "receipt_ingest_succeeded",
             extra={
@@ -774,8 +746,8 @@ async def handle_photo(
             if summary.receipt_id is not None and summary.inserted_food_count
             else None
         )
-        refine_household_id = user.household_id
-        refine_search = selected_search
+        if not ctx.is_current():
+            return
         sent = await finish_progress(
             progress,
             msg,
@@ -786,7 +758,7 @@ async def handle_photo(
             on_receipt_rendered(sent, summary, today, frozenset(), user_lang)
 
     if (
-        refine_search is not None
+        selected_search is not None
         and spawn is not None
         and bot is not None
         and summary.receipt_id is not None
@@ -800,11 +772,13 @@ async def handle_photo(
         async def _run_refine():
             refined = await run_receipt_refine(
                 session_factory,
-                refine_search,
+                selected_search,
                 item_ids=item_ids,
                 summary=summary,
-                household_id=refine_household_id,
+                authorization=authorization,
                 receipt_id=receipt_id,
+                provider=provider,
+                now=now,
                 today=today,
             )
             if not refined:

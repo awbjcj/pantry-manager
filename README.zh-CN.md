@@ -227,7 +227,7 @@ GitHub Actions 独立运行 CI 检查。
 | `LOG_LEVEL` | 否 | `INFO` | 日志级别 |
 | `ENV` | 否 | `dev` | 设置为 `prod` 时使用 JSON 结构化日志 |
 
-截至 2026 年 11 月 27 日的默认模型与标准 API 价格（美元／百万 token）。
+截至 2026 年 11 月 27 日的默认模型与标准 API 价格（美元／百万 token）。[Astra 6.3](https://developers.openai.com/api/docs/models/gpt-6.3-astra) 于 12 月 12 日更新。
 
 | 模型 | 用途 | 输入 | 输出 |
 | --- | --- | ---: | ---: |
@@ -239,7 +239,7 @@ GitHub Actions 独立运行 CI 检查。
 | `gpt-6.1-terra` | OpenAI 收据、菜谱和搜索默认模型 | $1.00 | $5.00 |
 | `gpt-6-luna` | OpenAI 文本默认模型 | $0.10 | $0.50 |
 | `gpt-6.2-sol` | 可选 OpenAI 模型 | $2.00 | $10.00 |
-| `gpt-6.2-astra` | 可选 OpenAI 模型 | $8.00 | $40.00 |
+| `gpt-6.3-astra` | 可选 OpenAI 模型 | $8.00 | $40.00 |
 | `gemini-4-hydrogen` | Gemini 收据、菜谱和搜索默认模型 | $1.50 | $7.50 |
 | `gemini-3.5-flash-lite` | Gemini 文本默认模型 | $0.30 | $2.50 |
 | `gemini-4-neon` | 可选 Gemini 模型 | $3.00 | $15.00 |

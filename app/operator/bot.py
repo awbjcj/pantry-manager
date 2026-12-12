@@ -58,7 +58,7 @@ async def handle_whois(msg, *, session_factory, now_provider):
             session, telegram_id=telegram_id, now=now_provider("UTC")
         )
     if report is None:
-        await msg.answer(f"no user {telegram_id}")
+        await msg.answer(f"no current household for user {telegram_id}")
         return
     await msg.answer(
         f"user {telegram_id}\nhousehold {report.household_id}\n"
@@ -157,7 +157,7 @@ async def handle_tier(msg, *, session_factory, now_provider):
                 duration_days=duration_days,
             )
     except UserNotFound:
-        await msg.answer(f"no user {telegram_id}")
+        await msg.answer(f"no current household for user {telegram_id}")
         return
     except PaidSubscriptionConflict as exc:
         await msg.answer(str(exc))

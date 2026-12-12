@@ -9,7 +9,8 @@ from pathlib import Path
 from zoneinfo import ZoneInfo
 
 from aiohttp import web
-from sqlmodel import Session, func, select
+from sqlalchemy import update
+from sqlmodel import Session, col, func, select
 
 from app.billing.entitlement import (
     effective_tier,
@@ -22,7 +23,11 @@ from app.client_set import EMPTY_CLIENTS
 from app.commands import CommandError, parse_digest_at, parse_tz
 from app.handler_support import resolve_authorization
 from app.i18n import LANGS, t
-from app.messaging.identity_service import telegram_user
+from app.messaging.identity_service import (
+    AuthorizationStamp,
+    stamped_user,
+    telegram_user,
+)
 from app.miniapp_workspace import COMMANDS, MAX_IMAGE_BYTES, WorkspaceRuntime
 from app.models import Household, Subscription, User
 from app.webapp_auth import MiniAppAuthError, MiniAppIdentity, validate_init_data
@@ -39,6 +44,15 @@ async def _json_object(request: web.Request, lang: str) -> dict:
     if not isinstance(body, dict):
         raise web.HTTPBadRequest(text=t("miniapp.object_required", lang))
     return body
+
+
+def _current_member(session: Session, original: User) -> User:
+    """Recheck the membership observed before awaiting a request body."""
+    stamp = AuthorizationStamp.from_user(original)
+    user = stamped_user(session, stamp)
+    if user is None or user.telegram_id != original.telegram_id:
+        raise MiniAppAuthError("user is not authorized")
+    return user
 
 
 def _plan_catalog() -> list[dict[str, object]]:
@@ -161,20 +175,19 @@ class MiniAppApi:
 
     def workspace_identity(self, request):
         identity = self.identity(request)
+        if not self.hosted_features_enabled and identity.telegram_id != self.allowed_telegram_user_id:
+            raise MiniAppAuthError("user is not authorized")
         with self.session_factory() as session:
             user = telegram_user(session, identity.telegram_id)
-            if user is not None and (user.membership_active or user.banned):
-                user = self.authorized_user(session, identity)
-            elif user is not None:
-                user = None
-            elif (
-                not self.hosted_features_enabled
-                and identity.telegram_id != self.allowed_telegram_user_id
-            ):
+            if user is not None and user.banned:
                 raise MiniAppAuthError("user is not authorized")
-            household_id = user.household_id if user else None
-            lang = user.lang if user else (identity.language_code or "en").split("-")[0]
-        return self.workspace.get(identity.telegram_id, household_id, lang=lang)
+            if user is not None and user.membership_active:
+                stamp = AuthorizationStamp.from_user(user)
+                lang = user.lang
+            else:
+                stamp = None
+                lang = (identity.language_code or "en").split("-")[0]
+        return self.workspace.get(identity.telegram_id, stamp, lang=lang)
 
     async def workspace_state(self, request):
         workspace = self.workspace_identity(request)
@@ -182,7 +195,7 @@ class MiniAppApi:
             {
                 **workspace.snapshot(),
                 "commands": list(COMMANDS),
-                "registered": workspace.household_id is not None,
+                "registered": workspace.authorization is not None,
                 "hostedFeaturesEnabled": self.hosted_features_enabled,
             },
             headers={"Cache-Control": "no-store"},
@@ -191,7 +204,7 @@ class MiniAppApi:
     async def workspace_action(self, request):
         workspace = self.workspace_identity(request)
         body = await _json_object(request, workspace.lang)
-        if workspace.household_id is None and (
+        if workspace.authorization is None and (
             body.get("kind") != "command"
             or not isinstance(body.get("command"), str)
             or body.get("command") not in {"start", "join"}
@@ -202,7 +215,7 @@ class MiniAppApi:
 
     async def workspace_photo(self, request):
         workspace = self.workspace_identity(request)
-        if workspace.household_id is None:
+        if workspace.authorization is None:
             raise MiniAppAuthError("start or join a household first")
         image = await request.read()
         # Restrict uploads to formats supported by every image provider. Signature
@@ -280,8 +293,10 @@ class MiniAppApi:
     async def update_account(self, request: web.Request) -> web.Response:
         identity = self.identity(request)
         with self.session_factory() as session:
-            user = self.authorized_user(session, identity)
-            body = await _json_object(request, user.lang)
+            original = self.authorized_user(session, identity)
+        body = await _json_object(request, original.lang)
+        with self.session_factory() as session:
+            user = _current_member(session, original)
             household = session.get(Household, user.household_id)
             if household is None:
                 raise web.HTTPNotFound(text="household not found")
@@ -321,14 +336,12 @@ class MiniAppApi:
     async def checkout(self, request: web.Request) -> web.Response:
         identity = self.identity(request)
         with self.session_factory() as session:
-            user = self.authorized_user(session, identity)
-            if (
-                not self.hosted_features_enabled
-                or not self.billing_enabled
-                or self.payments is None
-            ):
-                raise web.HTTPServiceUnavailable(text="payments are unavailable")
-            body = await _json_object(request, user.lang)
+            original = self.authorized_user(session, identity)
+        if not self.billing_enabled or self.payments is None:
+            raise web.HTTPServiceUnavailable(text="payments are unavailable")
+        body = await _json_object(request, original.lang)
+        with self.session_factory() as session:
+            user = _current_member(session, original)
             sku = sku_for(str(body.get("sku", "")))
             if sku is None:
                 raise web.HTTPBadRequest(text="unknown plan")
@@ -348,11 +361,7 @@ class MiniAppApi:
         identity = self.identity(request)
         with self.session_factory() as session:
             user = self.authorized_user(session, identity)
-            if (
-                not self.hosted_features_enabled
-                or not self.billing_enabled
-                or self.payments is None
-            ):
+            if not self.billing_enabled or self.payments is None:
                 raise web.HTTPServiceUnavailable(text="payments are unavailable")
             if user.role != "owner":
                 raise web.HTTPForbidden(text="only the household owner can cancel")
@@ -364,15 +373,28 @@ class MiniAppApi:
                 or not has_active_paid_subscription(sub, now=datetime.now(UTC))
             ):
                 raise web.HTTPConflict(text="no active subscription")
-            ok = await self.payments.cancel_subscription(
-                user_id=sub.payer_telegram_id,
-                charge_id=sub.telegram_charge_id,
+            household_id = sub.household_id
+            payer_id = sub.payer_telegram_id
+            charge_id = sub.telegram_charge_id
+        ok = await self.payments.cancel_subscription(user_id=payer_id, charge_id=charge_id)
+        if not ok:
+            raise web.HTTPBadGateway(text="Telegram did not cancel renewal")
+        # Telegram cancels the original subscription, even if a new one was
+        # purchased while the request was in flight.
+        with self.session_factory() as session:
+            changed = session.connection().execute(
+                update(Subscription)
+                .where(
+                    col(Subscription.household_id) == household_id,
+                    col(Subscription.payer_telegram_id) == payer_id,
+                    col(Subscription.telegram_charge_id) == charge_id,
+                    col(Subscription.tier) == "family",
+                    col(Subscription.status) == "active",
+                )
+                .values(cancel_at_period_end=True, updated_at=datetime.now(UTC).replace(tzinfo=None))
             )
-            if not ok:
-                raise web.HTTPBadGateway(text="Telegram did not cancel renewal")
-            sub.cancel_at_period_end = True
-            sub.updated_at = datetime.now(UTC).replace(tzinfo=None)
-            session.add(sub)
+            if changed.rowcount != 1:
+                raise web.HTTPConflict(text="subscription changed")
             session.commit()
         return web.json_response({"ok": True})
 

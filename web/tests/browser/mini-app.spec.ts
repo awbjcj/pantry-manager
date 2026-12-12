@@ -203,6 +203,25 @@ test('losing household membership clears the prior account and allows joining ag
   await expect(page.locator('.workspace-submit')).toHaveText('Open pantry')
 })
 
+test('changing households without an intervening logout resets pending changes and account details', async ({ page }) => {
+  const { state, account, actions } = await mockKitchen(page)
+  await openKitchen(page)
+  await page.getByRole('button', { name: 'More actions', exact: true }).click()
+  await page.getByRole('group', { name: 'What do you want to do?' }).getByRole('button', { name: 'Mark as eaten' }).click()
+  await page.getByLabel('Food number', { exact: true }).fill('12')
+  await page.locator('.workspace-submit').click()
+  await expect(page.getByText('Confirm this change?')).toBeVisible()
+
+  account.household.name = 'New pantry'
+  state.id = 'new-workspace'
+  await page.getByRole('button', { name: 'Refresh', exact: true }).click()
+  await expect(page.getByText('Confirm this change?')).not.toBeVisible()
+  await expect(page.locator('.workspace-submit')).toHaveText('Open pantry')
+  expect(actions).toHaveLength(0)
+  await page.getByRole('navigation').getByRole('button', { name: 'Home' }).click()
+  await expect(page.getByText('New pantry')).toBeVisible()
+})
+
 test('a delayed refresh cannot overwrite an action result', async ({ page }) => {
   const { state } = await mockKitchen(page)
   await openKitchen(page)

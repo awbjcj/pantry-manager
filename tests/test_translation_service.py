@@ -102,15 +102,13 @@ async def test_empty_input_returns_empty():
     assert fake.calls == []
 
 
-async def test_count_mismatch_falls_back_to_english():
-    class _ShortLLM:
-        async def translate(self, *, texts, lang):
-            return ["only-one"], 0  # returns 1 translation for 2 inputs -> mismatch
-
-    with _session() as s:
-        out = await translate_texts(s, ["Milk", "Eggs"], lang="zh", llm=_ShortLLM())
-        assert out == {"Milk": "Milk", "Eggs": "Eggs"}      # both fall back to English
-        assert s.get(NameTranslation, ("zh", "Milk")) is None  # nothing cached
+@pytest.mark.parametrize("translations", [["only-one"], ["牛奶", "  "]])
+async def test_invalid_batch_falls_back_to_english_without_partial_cache(session, translations):
+    llm = AsyncMock()
+    llm.translate.return_value = translations, 0
+    out = await translate_texts(session, ["Milk", "Eggs"], lang="zh", llm=llm)
+    assert out == {"Milk": "Milk", "Eggs": "Eggs"}
+    assert not cached_name_translations(session, out, lang="zh")
 
 
 async def test_anthropic_translation_parses_json_array():

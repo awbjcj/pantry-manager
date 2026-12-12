@@ -2,7 +2,6 @@ from __future__ import annotations
 
 import logging
 from collections.abc import Iterable, Mapping
-from dataclasses import dataclass
 from datetime import datetime
 
 from sqlalchemy.dialects.sqlite import insert
@@ -96,40 +95,32 @@ async def translate_texts(
     misses = [text for text in unique if text not in result]
 
     if misses:
-        try:
-            translations, _cost = await llm.translate(texts=misses, lang=lang)
-            if len(translations) != len(misses):
-                raise ValueError("translation count mismatch")
-            for src, dst in zip(misses, translations):
-                upsert_name_translations(session, source_text=src, translations={lang: dst})
-            session.commit()
-            # Populate the result only after a successful commit so a failure
-            # leaves every miss to fall back to English consistently.
-            for src, dst in zip(misses, translations):
-                result[src] = dst
-        except Exception as exc:  # noqa: BLE001 - translation falls back to English, never blocks
-            session.rollback()
-            log.warning(
-                "translation_failed_fallback_english",
-                extra={"lang": lang, "count": len(misses),
-                       "error_class": type(exc).__name__},
-            )
-            for src in misses:
-                result.setdefault(src, src)  # English fallback
-
+        translated, _ = await _translate_misses(session, misses, lang=lang, llm=llm)
+        result.update(translated)
     return result
 
 
-@dataclass
-class _TranslationAttempt:
-    client: TranslationLLMClient
-    attempted: bool = False
+async def _translate_misses(
+    session: Session, misses: list[str], *, lang: str, llm: TranslationLLMClient,
+) -> tuple[dict[str, str], int | None]:
+    """Return reported cost even when a malformed response falls back to English."""
     cost: int | None = None
-
-    async def translate(self, *, texts: list[str], lang: str) -> tuple[list[str], int | None]:
-        self.attempted = True
-        translated, self.cost = await self.client.translate(texts=texts, lang=lang)
-        return translated, self.cost
+    try:
+        translations, cost = await llm.translate(texts=misses, lang=lang)
+        translated = dict(zip(misses, (text.strip() for text in translations), strict=True))
+        if not all(translated.values()):
+            raise ValueError("empty translation")
+        for src, dst in translated.items():
+            upsert_name_translations(session, source_text=src, translations={lang: dst})
+        session.commit()
+        return translated, cost
+    except Exception as exc:  # noqa: BLE001 - translation must never block rendering
+        session.rollback()
+        log.warning(
+            "translation_failed_fallback_english",
+            extra={"lang": lang, "count": len(misses), "error_class": type(exc).__name__},
+        )
+        return {text: text for text in misses}, cost
 
 
 async def translate_for_user(
@@ -146,18 +137,22 @@ async def translate_for_user(
     entering this seam, since translation may roll back on a provider failure.
     """
     unique = list(dict.fromkeys(text for text in texts if text))
-    cached = cached_name_translations(session, unique, lang=user.lang)
-    if user.lang == "en" or llm is None or all(text in cached for text in unique):
+    household_id, lang = user.household_id, user.lang
+    cached = cached_name_translations(session, unique, lang=lang)
+    misses = [text for text in unique if text not in cached]
+    if lang == "en" or llm is None or not misses:
         return cached
     provider = getattr(llm, "_default_provider", user.llm_provider)
-    decision = admit(session, household_id=user.household_id, op="edit", provider=provider, now=now)
+    decision = admit(session, household_id=household_id, op="edit", provider=provider, now=now)
+    # Release SQLite's writer lock before the provider call. The user may
+    # change households while waiting, so meter the original admission.
+    session.commit()
     if not decision.allowed:
-        session.commit()
         return cached
-    attempt = _TranslationAttempt(llm)
+    cost = None
     try:
-        return await translate_texts(session, unique, lang=user.lang, llm=attempt)
+        translated, cost = await _translate_misses(session, misses, lang=lang, llm=llm)
+        return cached | translated
     finally:
-        if attempt.attempted:
-            commit(session, household_id=user.household_id, op="edit", provider=provider,
-                   cost_micros=attempt.cost, now=now)
+        commit(session, household_id=household_id, op="edit", provider=provider,
+               cost_micros=cost, now=now)

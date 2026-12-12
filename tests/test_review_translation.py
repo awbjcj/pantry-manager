@@ -12,7 +12,7 @@ from app.billing.plans import limits_for, units_for
 from app.callbacks.batch import handle_batch_callback
 from app.client_set import PerUserClients
 from app.handlers.meta import handle_prefs
-from app.handlers.pantry import handle_pantry
+from app.handlers.pantry import handle_list, handle_pantry
 from app.models import (
     Household,
     NameTranslation,
@@ -143,6 +143,50 @@ async def test_english_preference_display_does_not_consume_quota(sessions):
     llm.translate.assert_not_awaited()
     with sessions() as db:
         assert not db.exec(select(QuotaUsage)).all()
+
+
+@pytest.mark.parametrize("command", ["/prefs", "/pantry batch", "/pantry", "/list"])
+async def test_membership_change_during_translation_hides_old_household_data(sessions, command):
+    async def translate(*, texts, lang):
+        with sessions() as other:
+            other.add(Household(id=2, created_at=NOW))
+            user = other.get(User, 1)
+            user.household_id = 2
+            user.membership_generation += 1
+            other.commit()
+        return ["private-translation"] * len(texts), 123
+
+    llm = SimpleNamespace(translate=AsyncMock(side_effect=translate))
+    msg = message(command)
+    if command == "/prefs":
+        await handle_prefs(msg, session_factory=sessions, now_provider=lambda _: NOW,
+                           clients=PerUserClients.for_tests(translation=llm))
+    else:
+        handler = handle_list if command == "/list" else handle_pantry
+        await handler(msg, session_factory=sessions, now_provider=lambda _: NOW, translation_llm=llm)
+    llm.translate.assert_awaited_once()
+    msg.answer.assert_not_awaited()
+    if command in ("/prefs", "/pantry batch"):
+        with sessions() as db:
+            rows = db.exec(select(QuotaUsage)).all()
+            assert [(row.household_id, row.cost_micros_used) for row in rows] == [(1, 123)]
+
+
+async def test_profile_update_stops_if_membership_changed_during_parsing(sessions):
+    async def parse_profile_update(**kwargs):
+        with sessions() as db:
+            db.get(User, 1).membership_generation += 1
+            db.commit()
+        return FoodProfile(diet="vegan"), 123
+
+    msg = message("/prefs vegan")
+    profile = SimpleNamespace(parse_profile_update=parse_profile_update)
+    await handle_prefs(msg, session_factory=sessions, now_provider=lambda _: NOW,
+                       clients=PerUserClients.for_tests(profile=profile))
+    msg.answer.assert_not_awaited()
+    with sessions() as db:
+        assert db.get(Household, 1).diet == "none"
+        assert db.exec(select(QuotaUsage)).one().cost_micros_used == 123
 
 
 @pytest.mark.parametrize("lang", ["zh", "fr", "es"])

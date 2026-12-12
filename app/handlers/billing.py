@@ -166,9 +166,12 @@ async def handle_successful_payment(msg, *, session_factory, now_provider: NowPr
                 payer_id=msg.from_user.id,
                 allow_existing_subscription=True,
             )
-            recurring = bool(payment.is_recurring)
+            if not payment.telegram_payment_charge_id.strip():
+                raise ValueError("payment charge ID is required")
+            recurring = payment.is_recurring is True
             if recurring != (sku.kind == "subscription"):
                 raise ValueError("recurrence does not match SKU")
+            now = now_provider(payer.tz)
             expires = None
             if recurring:
                 if payment.subscription_expiration_date is None:
@@ -176,10 +179,11 @@ async def handle_successful_payment(msg, *, session_factory, now_provider: NowPr
                 expires = datetime.fromtimestamp(
                     payment.subscription_expiration_date, UTC
                 )
-            now = now_provider(payer.tz)
+                if expires <= now:
+                    raise ValueError("subscription expiration must be in the future")
+            elif payment.is_first_recurring or payment.subscription_expiration_date is not None:
+                raise ValueError("unexpected subscription fields on top-up")
             assert payer.telegram_id is not None  # checkout resolves a real Telegram payer
-            if expires is not None and expires <= now:
-                raise ValueError("subscription expiration must be in the future")
             if not record_payment(
                 session,
                 household_id=household_id,
@@ -193,8 +197,7 @@ async def handle_successful_payment(msg, *, session_factory, now_provider: NowPr
             ):
                 session.rollback()
                 return
-            if recurring:
-                assert expires is not None
+            if expires is not None:
                 apply_subscription(
                     session,
                     household_id=household_id,
@@ -215,7 +218,7 @@ async def handle_successful_payment(msg, *, session_factory, now_provider: NowPr
     except Exception as exc:  # noqa: BLE001
         log.error(
             "successful_payment_failed",
-            extra={"error_class": type(exc).__name__, "error": str(exc)},
+            extra={"error_class": type(exc).__name__},
         )
         return
     await msg.answer(response)

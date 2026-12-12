@@ -11,7 +11,11 @@ from sqlmodel import Session
 from app.client_set import PerUserClients
 from app.group_service import get_group_binding
 from app.household_service import provision_solo_household, restore_household_for_user
-from app.messaging.identity_service import telegram_user
+from app.messaging.identity_service import (
+    AuthorizationStamp,
+    stamped_user,
+    telegram_user,
+)
 from app.models import Household, User
 from app.providers import ALL_PROVIDERS, supports
 
@@ -188,7 +192,6 @@ def authorized_callback_user(session: Session, telegram_id: int) -> User | None:
 
 def authorized_callback_query_user(session: Session, callback) -> User | None:
     from app.application.context import ActionContext
-    from app.messaging.identity_service import stamped_user
 
     if isinstance(callback, ActionContext):
         if callback.telegram_identity is None:
@@ -238,7 +241,6 @@ async def guard(
     on_user_created: Callable[[User], None] = noop_user_created,
 ) -> User | None:
     from app.application.context import CommandContext
-    from app.messaging.identity_service import stamped_user
 
     if isinstance(msg, CommandContext):
         if msg.telegram_identity is None:
@@ -286,6 +288,11 @@ class RequestContext:
     session: Session
     user: User
     today: date | None
+    authorization: AuthorizationStamp
+
+    def is_current(self) -> bool:
+        """Check the original membership, even if a commit reloaded the user."""
+        return stamped_user(self.session, self.authorization) is not None
 
 
 @asynccontextmanager
@@ -302,4 +309,4 @@ async def request(
             yield None
             return
         today = now_provider(user.tz).date() if now_provider is not None else None
-        yield RequestContext(session=session, user=user, today=today)
+        yield RequestContext(session, user, today, AuthorizationStamp.from_user(user))

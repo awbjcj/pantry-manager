@@ -81,7 +81,7 @@ def _matching_items(
         for item in list_active(
             session, household_id=household_id, f=ListFilter.default(), today=today
         )
-        if item.normalized_name in recipe_norm
+        if item.expires_on >= today and item.normalized_name in recipe_norm
     ]
 
 
@@ -107,16 +107,16 @@ def _candidates_for(
 ) -> list[PantryItem]:
     candidate_ids, _selected = _selection_state(row.selection_json)
     if row.plan_entry_id is None and candidate_ids is not None:
-        rows: list[PantryItem] = []
-        for item_id in candidate_ids:
-            item = session.get(PantryItem, item_id)
-            if (
-                item is not None
-                and item.household_id == row.household_id
-                and item.status == "active"
-            ):
-                rows.append(item)
-        return rows
+        items = session.exec(
+            select(PantryItem).where(
+                col(PantryItem.id).in_(candidate_ids),
+                PantryItem.household_id == row.household_id,
+                PantryItem.status == "active",
+                col(PantryItem.expires_on) >= today,
+            )
+        )
+        by_id = {item.id: item for item in items}
+        return [by_id[item_id] for item_id in candidate_ids if item_id in by_id]
     entry = (
         session.get(MealPlanEntry, row.plan_entry_id)
         if row.plan_entry_id is not None
@@ -134,17 +134,19 @@ def open_sheet(
     session: Session, *, household_id: int, entry: MealPlanEntry, today: date
 ) -> CookedSheet:
     """Get-or-create the unconfirmed sheet for one planned day."""
+    candidate = ScoredCandidate.model_validate_json(entry.recipe_json)
+    key = recipe_key(candidate)
     existing = session.exec(
         select(CookedMeal).where(
             CookedMeal.household_id == household_id,
             CookedMeal.plan_entry_id == entry.id,
+            CookedMeal.recipe_key == key,
             CookedMeal.confirmed_at.is_(None),  # type: ignore[union-attr]
         )
     ).first()
     if existing is not None:
         return _sheet(session, existing, today=today)
 
-    candidate = ScoredCandidate.model_validate_json(entry.recipe_json)
     matched = _matching_items(
         session, household_id=household_id, candidate=candidate, today=today
     )
@@ -152,7 +154,7 @@ def open_sheet(
         household_id=household_id,
         source="plan",
         plan_entry_id=entry.id,
-        recipe_key=recipe_key(candidate),
+        recipe_key=key,
         recipe_title=candidate.recipe.title,
         cooked_on=today,
         selection_json=json.dumps([i.id for i in matched if i.id is not None]),
@@ -236,13 +238,23 @@ def list_history(
     )
 
 
+def _recipe_is_current(session: Session, row: CookedMeal) -> bool:
+    """A day swap keeps the entry ID but invalidates the old recipe's sheet."""
+    if row.plan_entry_id is None:
+        return True
+    entry = session.get(MealPlanEntry, row.plan_entry_id, populate_existing=True)
+    return entry is not None and recipe_key(
+        ScoredCandidate.model_validate_json(entry.recipe_json)
+    ) == row.recipe_key
+
+
 def _load_row(
     session: Session, *, household_id: int, cooked_id: int
 ) -> CookedMeal | None:
     row = session.get(CookedMeal, cooked_id)
     if row is None or row.household_id != household_id or row.confirmed_at is not None:
         return None
-    return row
+    return row if _recipe_is_current(session, row) else None
 
 
 def load_sheet(
@@ -299,16 +311,19 @@ def confirm(
                 col(CookedMeal.household_id) == household_id,
                 col(CookedMeal.confirmed_at).is_(None),
             )
-            .values(confirmed_at=now)
+            .values(confirmed_at=now, cooked_on=today)
         )
         if claimed.rowcount != 1:
             session.rollback()
             return None
+        # Refresh the recipe, selections and pantry after acquiring the write lock.
+        session.expire_all()
+        row = session.get(CookedMeal, cooked_id)
+        assert row is not None
+        if not _recipe_is_current(session, row):
+            session.rollback()
+            return None
         if consume:
-            # Refresh selections and pantry rows after acquiring the write lock.
-            session.expire_all()
-            row = session.get(CookedMeal, cooked_id)
-            assert row is not None
             _, selected_ids = _selection_state(row.selection_json)
             by_id = {item.id: item for item in _candidates_for(session, row, today=today)}
             for item_id in sorted(selected_ids):

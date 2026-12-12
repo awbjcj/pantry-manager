@@ -140,6 +140,7 @@ export function WorkspaceView({ data, locale, entry, onAccountChanged }: { data:
   const active = useRef(true)
   const inFlight = useRef(false)
   const latestRead = useRef(0)
+  const lastWorkspace = useRef<string | null>(null)
   const wasBusy = useRef(false)
   const lastRegistration = useRef(!!data)
   const resultsRef = useRef<HTMLElement>(null)
@@ -185,10 +186,17 @@ export function WorkspaceView({ data, locale, entry, onAccountChanged }: { data:
       if (!active.current || request !== latestRead.current) return true
       setState(result)
       setLoadError(null)
-      if (manual) setError(null)
+      const changed = lastWorkspace.current !== null && lastWorkspace.current !== result.id
+      lastWorkspace.current = result.id
+      if (changed) {
+        choose(result.registered ? 'pantry' : 'start', true)
+        setShowMore(false)
+        setReplyDrafts({})
+      }
+      if (manual || changed) setError(null)
       // Track the server state separately so a slow account load is not restarted on every poll.
       const registration = result.registered ?? lastRegistration.current
-      if (registration !== lastRegistration.current || (manual && registration !== hasAccount) || (wasBusy.current && !result.busy)) {
+      if (changed || registration !== lastRegistration.current || (manual && registration !== hasAccount) || (wasBusy.current && !result.busy)) {
         accountChanged.current(registration)
       }
       lastRegistration.current = registration

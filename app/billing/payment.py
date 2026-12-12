@@ -35,7 +35,8 @@ def parse_payload(raw: str) -> tuple[str, int]:
         value = json.loads(raw)
         sku = value["sku"]
         household_id = value["hh"]
-        if not isinstance(sku, str) or not isinstance(household_id, int):
+        # A JSON boolean compares equal to integer household 0 or 1 in Python.
+        if not isinstance(sku, str) or type(household_id) is not int or household_id <= 0:
             raise TypeError("invalid payload types")
         return sku, household_id
     except (json.JSONDecodeError, KeyError, TypeError, ValueError) as exc:

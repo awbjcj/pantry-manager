@@ -99,6 +99,7 @@ def test_update_profile_persists_merge_and_keeps_allergy_structured(memory_engin
         )
         assert cost == 7
         db.refresh(household)
+        assert profile is not None
         assert profile_from_household(household) == merged
         assert "peanut" in profile.exclusions
 

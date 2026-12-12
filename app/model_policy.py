@@ -1,11 +1,11 @@
-"""Application model retirement policy, checked against provider docs 2026-11-27.
+"""Application model retirement policy.
 
 This retires older IDs in this application; it does not assert vendor shutdown.
 Unknown IDs stay available for explicit custom/gateway configurations.
 """
 
 CURRENT_OPENAI_MODELS = frozenset({
-    "gpt-6.2-astra", "gpt-6.2-sol", "gpt-6.1-terra", "gpt-6-luna",
+    "gpt-6.3-astra", "gpt-6.2-sol", "gpt-6.1-terra", "gpt-6-luna",
 })
 CLAUDE_AUTO_TOOL_MODELS = frozenset({
     "claude-fable-5-2", "claude-opus-5-5", "claude-sonnet-5-5",
@@ -26,7 +26,8 @@ RETIRED_OPENAI_MODELS = {
     "gpt-5.6-luna": "gpt-6-luna",
     "gpt-6-sol": "gpt-6.2-sol",
     "gpt-6.1-sol": "gpt-6.2-sol",
-    "gpt-6-astra": "gpt-6.2-astra",
+    "gpt-6-astra": "gpt-6.3-astra",
+    "gpt-6.2-astra": "gpt-6.3-astra",
 }
 RETIRED_CLAUDE_MODELS = {
     "claude-fable-5": "claude-fable-5-2",

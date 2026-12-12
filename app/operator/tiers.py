@@ -15,6 +15,7 @@ from datetime import datetime, timedelta
 from sqlmodel import Session
 
 from app.billing.entitlement import (
+    effective_tier,
     get_or_create_subscription,
     roll_period_if_due,
     utc_naive,
@@ -67,14 +68,14 @@ def set_user_tier(
         raise TierAdminError("duration_days must be positive")
 
     user = telegram_user(session, telegram_id)
-    if user is None:
+    if user is None or not user.membership_active:
         raise UserNotFound(f"no user {telegram_id}")
     moment = utc_naive(now)
     sub = get_or_create_subscription(
         session, household_id=user.household_id, now=moment
     )
     roll_period_if_due(session, sub=sub, now=moment)
-    previous_tier = sub.tier if sub.status == "active" else "free"
+    previous_tier = effective_tier(sub)
     requested_end = moment + timedelta(days=duration_days if tier == "family" else PERIOD_DAYS)
     if previous_tier == tier and (
         tier != "family" or sub.period_end == requested_end

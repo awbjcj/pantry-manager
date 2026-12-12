@@ -20,7 +20,9 @@ from app.settings import Settings
     ("ANTHROPIC_SEARCH_MODEL", "anthropic_search_model", "claude-sonnet-5", "claude-sonnet-5-5"),
     ("ANTHROPIC_TEXT_MODEL", "anthropic_text_model", "claude-haiku-4-5-20251001", "claude-haiku-5-5"),
     ("OPENAI_MODEL", "openai_model", "gpt-6.1-sol", "gpt-6.2-sol"),
-    ("OPENAI_MODEL", "openai_model", "gpt-6-astra", "gpt-6.2-astra"),
+    ("OPENAI_MODEL", "openai_model", "gpt-6-astra", "gpt-6.3-astra"),
+    ("OPENAI_MODEL", "openai_model", "gpt-6.2-astra", "gpt-6.3-astra"),
+    ("OPENAI_TEXT_MODEL", "openai_text_model", " GPT-6.2-ASTRA ", "gpt-6.3-astra"),
     ("ANTHROPIC_MODEL", "anthropic_model", "claude-fable-5-1", "claude-fable-5-2"),
     ("GEMINI_MODEL", "gemini_model", "gemini-3.7-flash", "gemini-3.8-flash"),
     ("GEMINI_MODEL", "gemini_model", "gemini-3.8-flash", "gemini-3.8-flash"),
@@ -42,6 +44,7 @@ def test_settings_upgrade_explicit_environment_models(
 
 @pytest.mark.parametrize("provider,old,replacement", [
     ("openai", "gpt-5.6-luna", "gpt-6-luna"),
+    ("openai", "gpt-6.2-astra", "gpt-6.3-astra"),
     ("anthropic", "claude-sonnet-4-5-20250929", "claude-sonnet-5-5"),
     ("gemini", "gemini-3-flash-preview", "gemini-3.6-flash"),
 ])

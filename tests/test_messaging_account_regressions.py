@@ -15,12 +15,33 @@ from app.models import (
     Household,
     HouseholdInvite,
     MessagingConnection,
+    MessagingOutbox,
     NotificationDestination,
     User,
 )
 from app.scheduler import schedule_user_digest
 from tests.test_messaging import NOW, event, member
 from tests.test_messaging import state as state  # noqa: PLC0414 - import pytest fixture
+
+
+@pytest.mark.parametrize(
+    "command", ["invite invalid", "invite family extra", f"remove {2**63}", "remove ²"]
+)
+async def test_invalid_account_command_returns_an_error_without_writing_an_invite(state, command):
+    member(state)
+    await state.process(event(command), operation="invalid")
+    with state.session_factory() as session:
+        assert not session.exec(select(HouseholdInvite)).all()
+        reply = session.exec(select(MessagingOutbox)).one()
+        text = json.loads(reply.request_json)["content"]["text"]
+        assert "usage:" in text or "member id" in text
+
+
+async def test_managed_family_invite_accepts_mixed_case(state):
+    member(state)
+    await state.process(event("invite Family"), operation="family")
+    with state.session_factory() as session:
+        assert session.exec(select(HouseholdInvite)).one().max_uses is None
 
 
 @pytest.fixture

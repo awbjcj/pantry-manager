@@ -1,4 +1,4 @@
-from datetime import UTC, date, datetime
+from datetime import UTC, date, datetime, timedelta
 
 import pytest
 from sqlalchemy import event
@@ -142,6 +142,49 @@ def test_open_sheet_is_idempotent_on_a_double_tap(session, household, entry):
     second = open_sheet(session, household_id=household.id, entry=entry, today=TODAY)
     assert first.cooked_id == second.cooked_id
     assert session.exec(select(func.count()).select_from(CookedMeal)).one() == 1
+
+
+def test_swapped_plan_day_cannot_reuse_or_confirm_the_old_sheet(session, household, entry):
+    session.add(_item(household.id, "Chicken", "chicken"))
+    session.add(_item(household.id, "Beans", "beans"))
+    session.commit()
+    old = open_sheet(session, household_id=household.id, entry=entry, today=TODAY)
+    replacement = _candidate("beans")
+    replacement.recipe.title = "Bean Soup"
+    replacement.external_id = "mealdb:52"
+    entry.recipe_json = replacement.model_dump_json()
+    session.commit()
+
+    new = open_sheet(session, household_id=household.id, entry=entry, today=TODAY)
+    assert new.cooked_id != old.cooked_id and new.recipe_title == "Bean Soup"
+    assert [c.raw_name for c in new.candidates if c.item_id in new.selected_ids] == ["Beans"]
+    assert load_sheet(session, household_id=household.id, cooked_id=old.cooked_id, today=TODAY) is None
+    assert confirm(session, household_id=household.id, cooked_id=old.cooked_id,
+                   today=TODAY, now=datetime.now(UTC), consume=False) is None
+    assert list_history(session, household_id=household.id) == []
+
+
+@pytest.mark.parametrize("planned", [True, False])
+def test_consume_sheet_rechecks_expiry_and_records_confirmation_day(session, household, entry, planned):
+    item = _item(household.id, "Chicken", "chicken")
+    item.expires_on = TODAY
+    session.add(item)
+    session.commit()
+    if planned:
+        sheet = open_sheet(session, household_id=household.id, entry=entry, today=TODAY)
+    else:
+        cook = CookSession(
+            household_id=household.id, status="done", candidates_json=f"[{entry.recipe_json}]",
+            chat_id=1, created_at=datetime.now(UTC), expires_at=datetime.now(UTC),
+        )
+        sheet = open_cook_sheet(session, household_id=household.id, cook=cook, today=TODAY)
+    assert sheet.selected_ids == {item.id}
+    tomorrow = TODAY + timedelta(days=1)
+    result = confirm(session, household_id=household.id, cooked_id=sheet.cooked_id,
+                     today=tomorrow, now=datetime.now(UTC))
+    assert result is not None and result.skipped == 1 and result.eaten_names == []
+    assert item.status == "active"
+    assert list_history(session, household_id=household.id)[0].cooked_on == tomorrow
 
 
 def test_open_cook_sheet_persists_candidates_without_a_plan_entry(session, household):

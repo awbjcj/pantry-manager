@@ -31,6 +31,7 @@ from app.llm import (
     ParseResult,
     ProposedAddItem,
 )
+from app.messaging.identity_service import AuthorizationStamp
 from app.miniapp_workspace import COMMANDS, MAX_IMAGE_BYTES, WorkspaceRuntime
 from app.models import (
     CookSession,
@@ -591,6 +592,31 @@ async def test_workspace_identity_household_and_callback_isolation(kitchen):
             assert response.status == 401
 
 
+@pytest.mark.parametrize("household_id", [1, 2], ids=["rejoin", "move"])
+async def test_membership_change_expires_cards_and_pending_submissions(kitchen, household_id):
+    async with TestClient(TestServer(kitchen.app)) as client:
+        old = await action(client, kind="command", command="pantry")
+        assert old["cards"]
+        with kitchen.sessions() as session:
+            user = session.get(User, 42)
+            user.membership_generation += 1
+            user.household_id = household_id
+            session.commit()
+
+        response = await client.post(
+            "/api/workspace/actions",
+            headers={"Authorization": _auth(42)},
+            json={
+                "workspaceId": old["id"], "requestId": "old-form",
+                "kind": "command", "command": "add", "text": "apples",
+            },
+        )
+        assert response.status == 409
+        current = await state(client)
+        assert current["id"] != old["id"]
+        assert current["cards"] == [] and not current["busy"]
+
+
 @pytest.mark.asyncio
 async def test_unregistered_can_join_but_cannot_execute_other_commands(kitchen):
     async with TestClient(TestServer(kitchen.app)) as client:
@@ -629,6 +655,22 @@ async def test_group_binding_verifies_telegram_admin_membership(kitchen):
         kitchen.bot.get_chat_member.assert_awaited_once_with(-100123, 42)
         with kitchen.sessions() as session:
             assert session.get(GroupBinding, -100123).household_id == 1
+
+
+async def test_group_binding_expires_if_membership_changes_during_admin_check(kitchen):
+    async def change_household(*_args):
+        with kitchen.sessions() as session:
+            user = session.get(User, 42)
+            user.household_id = 2
+            user.membership_generation += 1
+            session.commit()
+        return SimpleNamespace(status="administrator")
+
+    kitchen.bot.get_chat_member.side_effect = change_household
+    async with TestClient(TestServer(kitchen.app)) as client:
+        await action(client, kind="command", command="bind", text="-100123")
+    with kitchen.sessions() as session:
+        assert session.get(GroupBinding, -100123) is None
 
 
 async def test_telegram_admin_without_household_ownership_cannot_bind(kitchen):
@@ -687,7 +729,7 @@ async def test_busy_rejects_duplicate_work_and_cleanup_cancels_children(kitchen)
     runtime = WorkspaceRuntime(
         session_factory=kitchen.sessions, clients=kitchen.clients
     )
-    workspace = runtime.get(42, 1)
+    workspace = runtime.get(42, AuthorizationStamp(42, 1, 0))
     body = {
         "workspaceId": workspace.id,
         "requestId": "slow",
@@ -838,10 +880,14 @@ async def test_local_workspace_gates_households_and_strangers(kitchen, tmp_path)
         allowed_telegram_user_id=42,
     )
     async with TestClient(TestServer(app)) as client:
-        response = await client.get(
-            "/api/workspace", headers={"Authorization": _auth(99)}
-        )
-        assert response.status == 401
+        for active in (True, False):
+            with kitchen.sessions() as session:
+                session.get(User, 99).membership_active = active
+                session.commit()
+            response = await client.get(
+                "/api/workspace", headers={"Authorization": _auth(99)}
+            )
+            assert response.status == 401
         result = await action(client, kind="command", command="invite")
         assert "hosted" in result["cards"][-1]["text"].lower()
 

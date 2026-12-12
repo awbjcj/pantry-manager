@@ -9,26 +9,24 @@ from __future__ import annotations
 
 import json
 import logging
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from datetime import date, datetime, timedelta
 
 from sqlalchemy import update
-from sqlmodel import Session, col, select
+from sqlmodel import Session, col, func, select
 
 from app.cook.affinity import affinity, list_recent_signals, steering_summary
 from app.cook.logic import (
     blended_score,
     expiry_utilization,
-    shopping_list,
     violates_exclusions,
 )
 from app.cook.models import Purpose, ScoredCandidate
 from app.cook.novelty import list_recent_cooks, novelty, recipe_key
 from app.cook.recipe_source import build_criteria
 from app.cook.service import MIN_USABLE_ITEMS, URGENT_DAYS
-from app.models import MealPlan, MealPlanEntry
+from app.models import MealPlan, MealPlanEntry, PantryItem
 from app.normalization import normalize
-from app.pantry_service import ListFilter, list_active
 from app.preference_service import build_preference_profile
 from app.week_composer import DaySpec, heuristic_compose
 
@@ -82,6 +80,36 @@ def aggregate_shopping(entries: Sequence[MealPlanEntry]) -> list[str]:
             seen.add(key)
             out.append(name)
     return out
+
+
+def _pantry_pool(session: Session, *, household_id: int, today: date) -> list[tuple[str, int]]:
+    """Usable lots, earliest expiry first, with days remaining relative to today."""
+    # Select only the live values. Previously loaded ORM objects can be stale
+    # after another household member edits a lot during a recipe lookup.
+    rows = session.exec(
+        select(PantryItem.normalized_name, col(PantryItem.expires_on))
+        .where(
+            PantryItem.household_id == household_id,
+            PantryItem.status == "active",
+            col(PantryItem.expires_on) >= today,
+        )
+        .order_by(col(PantryItem.expires_on), col(PantryItem.id))
+    )
+    return [(name, (expires_on - today).days) for name, expires_on in rows]
+
+
+def _allocate(
+    pool: list[tuple[str, int]], candidate: ScoredCandidate,
+) -> tuple[list[tuple[str, int]], list[str]]:
+    """Reserve one earliest-expiring lot per ingredient and list the shortfall."""
+    needed: dict[str, str] = {}
+    for ingredient in candidate.recipe.ingredients:
+        needed.setdefault(normalize(ingredient.name), ingredient.name)
+    remaining = []
+    for lot in pool:
+        if needed.pop(lot[0], None) is None:
+            remaining.append(lot)
+    return remaining, list(needed.values())
 
 
 def _score(
@@ -152,6 +180,7 @@ async def _search_day(
     offset: int,
     remaining_cost_micros: int | None,
     steering: str | None = None,
+    may_update: Callable[[], bool] | None = None,
 ):
     criteria = build_criteria(
         include_ingredients=include,
@@ -166,6 +195,8 @@ async def _search_day(
         criteria, remaining_cost_micros=remaining_cost_micros
     )
     if not sourced and spec.cuisine is not None:  # relax cuisine once
+        if may_update is not None and not may_update():
+            return sourced, cost
         criteria = build_criteria(
             include_ingredients=include,
             meal_type="dinner",
@@ -199,17 +230,11 @@ async def build_plan(
     chat_id: int,
     cost_ceiling_micros: int,
     created_at: datetime,
+    may_update: Callable[[], bool] | None = None,
 ) -> tuple[MealPlan, list[MealPlanEntry]]:
-    items = [
-        item
-        for item in list_active(
-            session, household_id=household_id, f=ListFilter.default(), today=today
-        )
-        if item.expires_on >= today
-    ]
-    if len(items) < MIN_USABLE_ITEMS:
+    pantry = _pantry_pool(session, household_id=household_id, today=today)
+    if len(pantry) < MIN_USABLE_ITEMS:
         raise NotEnoughItemsToPlan()
-    pantry = [(i.normalized_name, (i.expires_on - today).days) for i in items]
 
     cost = 0
     try:
@@ -229,10 +254,12 @@ async def build_plan(
         chat_id=chat_id,
         created_at=created_at,
     )
+    if may_update is not None and not may_update():
+        return plan, []
 
-    pool = sorted(pantry, key=lambda pair: pair[1])  # (name, days_left), expiring first
+    pool = pantry
     taken_ids: set[str] = set()
-    meals: list[tuple[DaySpec, ScoredCandidate, list[str]]] = []
+    meals: list[tuple[DaySpec, ScoredCandidate]] = []
     signals = list_recent_signals(session, household_id=household_id)
     preferences = build_preference_profile(session, household_id=household_id)
     cooks = list_recent_cooks(session, household_id=household_id, today=today)
@@ -252,8 +279,12 @@ async def build_plan(
             offset=0,
             remaining_cost_micros=remaining,
             steering=steering_summary(signals, preferences=preferences) or None,
+            may_update=may_update,
         )
         cost += day_cost or 0
+        if may_update is not None and not may_update():
+            plan.cost_micros_usd = cost
+            return plan, []
         urgent = [n for n, d in pool if d - spec.day_index <= URGENT_DAYS]
         candidate = _pick(
             sourced,
@@ -271,13 +302,8 @@ async def build_plan(
             continue  # skip the day rather than fail the plan
         if candidate.external_id:
             taken_ids.add(candidate.external_id)
-        recipe_norm = {normalize(i.name) for i in candidate.recipe.ingredients}
-        gap = shopping_list(
-            recipe_names=[i.name for i in candidate.recipe.ingredients],
-            pantry_normalized=pool_names,
-        )
-        pool = [pair for pair in pool if pair[0] not in recipe_norm]
-        meals.append((spec, candidate, gap))
+        pool, _ = _allocate(pool, candidate)
+        meals.append((spec, candidate))
         if cost > cost_ceiling_micros:
             log.warning("plan_cost_ceiling", extra={"household_id": household_id})
             break
@@ -290,21 +316,28 @@ async def build_plan(
     # write lock, then retire the previous plan and insert its replacement once.
     try:
         cancel_active_plans(session, household_id=household_id, commit=False)
+        # Check again under SQLite's writer lock before publishing the replacement.
+        if may_update is not None and not may_update():
+            session.rollback()
+            return plan, []
         plan.status = "active"
         session.add(plan)
         session.flush()
         assert plan.id is not None
-        entries = [
-            MealPlanEntry(
+        # Recompute gaps against the stock available when the plan is published.
+        pool = _pantry_pool(session, household_id=household_id, today=today)
+        entries = []
+        for spec, candidate in meals:
+            pool = [lot for lot in pool if lot[1] >= spec.day_index]
+            pool, gap = _allocate(pool, candidate)
+            entries.append(MealPlanEntry(
                 plan_id=plan.id,
                 day_index=spec.day_index,
                 date=today + timedelta(days=spec.day_index),
                 recipe_json=candidate.model_dump_json(),
                 spec_json=spec.model_dump_json(),
                 shopping_json=json.dumps(gap),
-            )
-            for spec, candidate, gap in meals
-        ]
+            ))
         session.add_all(entries)
         session.commit()
     except Exception:
@@ -325,37 +358,42 @@ async def swap_day(
     source,
     today: date,
     cost_ceiling_micros: int,
+    may_update: Callable[[], bool] | None = None,
 ) -> MealPlanEntry | None:
+    if plan.status != "active" or entry.plan_id != plan.id:
+        return None
     spec = DaySpec.model_validate_json(entry.spec_json)
     siblings = session.exec(
-        select(MealPlanEntry).where(MealPlanEntry.plan_id == plan.id)
+        select(MealPlanEntry)
+        .where(MealPlanEntry.plan_id == plan.id)
+        .order_by(col(MealPlanEntry.date))
     ).all()
     taken_ids: set[str] = set()
-    allocated: set[str] = set()
+    earlier: list[tuple[int, ScoredCandidate]] = []
+    later: list[tuple[MealPlanEntry, ScoredCandidate]] = []
     for e in siblings:
-        if e.id == entry.id:
-            continue
         sibling = ScoredCandidate.model_validate_json(e.recipe_json)
         if sibling.external_id is not None:
             taken_ids.add(sibling.external_id)
         # Past meals are reflected in today's active stock. Reserving them
         # again would hide items restocked since those meals.
         if today <= e.date < entry.date:
-            allocated.update(normalize(i.name) for i in sibling.recipe.ingredients)
-    current = ScoredCandidate.model_validate_json(entry.recipe_json)
-    if current.external_id:
-        taken_ids.add(current.external_id)
+            earlier.append(((e.date - today).days, sibling))
+        elif e.date > entry.date >= today:
+            later.append((e, sibling))
 
+    offsets = {e.id: e.search_offset for e in siblings}
     next_offset = entry.search_offset + PLAN_PAGE
-    meal_date = max(today, entry.date)
-    pantry = [
-        (i.normalized_name, (i.expires_on - meal_date).days)
-        for i in list_active(
-            session, household_id=plan.household_id, f=ListFilter.default(), today=today
-        )
-        if i.expires_on >= meal_date and i.normalized_name not in allocated
-    ]
-    pantry_names = {name for name, _ in pantry}
+    meal_day = max(0, (entry.date - today).days)
+
+    def available_lots() -> list[tuple[str, int]]:
+        pool = _pantry_pool(session, household_id=plan.household_id, today=today)
+        for day, recipe in earlier:
+            pool = [lot for lot in pool if lot[1] >= day]
+            pool, _ = _allocate(pool, recipe)
+        return [lot for lot in pool if lot[1] >= meal_day]
+
+    pantry_names = [name for name, _ in available_lots()]
     include = [f for f in spec.feature_items if normalize(f) in pantry_names]
     remaining = max(0, cost_ceiling_micros - (plan.cost_micros_usd or 0))
     signals = list_recent_signals(session, household_id=plan.household_id)
@@ -364,15 +402,36 @@ async def swap_day(
     sourced, cost = await _search_day(
         source,
         spec=spec,
-        include=include or [n for n, _ in pantry][:2],
+        include=include or pantry_names[:2],
         profile=profile,
         offset=next_offset,
         remaining_cost_micros=remaining,
         steering=steering_summary(signals, preferences=preferences) or None,
+        may_update=may_update,
     )
+    if may_update is not None and not may_update():
+        return None
+    # Take the write lock only after search. Preserve spend even when a
+    # cancellation or another swap invalidated our recipe and stock snapshot.
+    status = session.connection().execute(
+        update(MealPlan)
+        .where(col(MealPlan.id) == plan.id, col(MealPlan.household_id) == plan.household_id)
+        .values(cost_micros_usd=func.coalesce(col(MealPlan.cost_micros_usd), 0) + (cost or 0))
+        .returning(col(MealPlan.status))
+    ).scalar_one_or_none()
+    if may_update is not None and not may_update():
+        session.rollback()
+        return None
+    current_offsets = dict(session.exec(
+        select(MealPlanEntry.id, MealPlanEntry.search_offset)
+        .where(MealPlanEntry.plan_id == plan.id)
+    ).all())
+    if status != "active" or offsets != current_offsets:
+        session.commit()
+        return None
     entry.search_offset = next_offset
-    plan.cost_micros_usd = (plan.cost_micros_usd or 0) + (cost or 0)
-    urgent = [n for n, d in pantry if d <= URGENT_DAYS]
+    pool = available_lots()
+    urgent = [n for n, d in pool if d - meal_day <= URGENT_DAYS]
     candidate = _pick(
         sourced,
         exclusions=profile.exclusions,
@@ -383,18 +442,15 @@ async def swap_day(
         today=today,
         preferences=preferences,
     )
-    session.add(plan)
     if candidate is None:
-        session.add(entry)  # persist the advanced offset anyway
-        session.commit()
+        session.commit()  # persist the advanced offset anyway
         return None
     entry.recipe_json = candidate.model_dump_json()
-    entry.shopping_json = json.dumps(
-        shopping_list(
-            recipe_names=[i.name for i in candidate.recipe.ingredients],
-            pantry_normalized=[n for n, _ in pantry],
-        )
-    )
+    # A swap can free a lot or take the last one from a later meal.
+    for meal, recipe in [(entry, candidate), *later]:
+        pool = [lot for lot in pool if lot[1] >= (meal.date - today).days]
+        pool, gap = _allocate(pool, recipe)
+        meal.shopping_json = json.dumps(gap)
     session.add(entry)
     session.commit()
     session.refresh(entry)

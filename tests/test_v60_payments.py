@@ -2,7 +2,7 @@ from datetime import UTC, datetime, timedelta
 from unittest.mock import AsyncMock, MagicMock
 
 import pytest
-from sqlmodel import Session, SQLModel, create_engine, select
+from sqlmodel import Session, select
 
 from app.billing.entitlement import get_or_create_usage
 from app.billing.ledger import find_event, revenue_stars
@@ -19,10 +19,8 @@ NOW = datetime(2026, 7, 28, 12, tzinfo=UTC)
 
 
 @pytest.fixture
-def factory():
-    engine = create_engine("sqlite:///:memory:")
-    with Session(engine) as db:
-        SQLModel.metadata.create_all(engine)
+def factory(memory_engine):
+    with Session(memory_engine) as db:
         household = Household(created_at=NOW)
         db.add(household)
         db.commit()
@@ -39,7 +37,7 @@ def factory():
             )
         )
         db.commit()
-    return lambda: Session(engine)
+    return lambda: Session(memory_engine)
 
 
 def _query(payload: str, *, user_id: int = 42, amount: int = 500):
@@ -94,18 +92,13 @@ async def test_dispatcher_checks_purchase_gate_for_existing_invoices(
     assert query.answer.await_args.kwargs["ok"] is allowed
 
 
-@pytest.mark.asyncio
-async def test_checkout_rejects_a_payer_from_another_household(factory):
-    query = _query(invoice_payload("family_monthly", 1), user_id=99)
-    await handle_pre_checkout(
-        query, session_factory=factory, now_provider=lambda _tz: NOW, purchases_enabled=True
-    )
-    assert query.answer.await_args.kwargs["ok"] is False
-
-
-@pytest.mark.asyncio
-async def test_checkout_rejects_wrong_amount(factory):
-    query = _query(invoice_payload("family_monthly", 1), amount=1)
+@pytest.mark.parametrize("payload,user_id,amount", [
+    (invoice_payload("family_monthly", 1), 99, 500),
+    (invoice_payload("family_monthly", 1), 42, 1),
+    ('{"sku":"family_monthly","hh":true}', 42, 500),
+])
+async def test_checkout_rejects_invalid_payer_amount_or_household(factory, payload, user_id, amount):
+    query = _query(payload, user_id=user_id, amount=amount)
     await handle_pre_checkout(
         query, session_factory=factory, now_provider=lambda _tz: NOW, purchases_enabled=True
     )
@@ -229,19 +222,23 @@ async def test_replayed_topup_is_not_double_granted(factory):
         assert usage.receipts_granted == 50
 
 
-@pytest.mark.asyncio
-async def test_expired_subscription_confirmation_does_not_grant_entitlement(factory):
-    msg = _message(1, charge="expired")
-    msg.successful_payment.subscription_expiration_date = int(
-        (NOW - timedelta(seconds=1)).timestamp()
-    )
+@pytest.mark.parametrize("sku,field,value", [
+    ("family_monthly", "subscription_expiration_date", int(NOW.timestamp()) - 1),
+    ("family_monthly", "telegram_payment_charge_id", ""),
+    ("family_monthly", "invoice_payload", '{"sku":"family_monthly","hh":true}'),
+    ("topup_receipts_50", "is_first_recurring", True),
+    ("topup_receipts_50", "subscription_expiration_date", int(NOW.timestamp()) + 1),
+])
+async def test_invalid_payment_does_not_grant_entitlement(factory, sku, field, value):
+    msg = _message(1, sku=sku)
+    setattr(msg.successful_payment, field, value)
 
     await handle_successful_payment(
         msg, session_factory=factory, now_provider=lambda _tz: NOW
     )
 
     with factory() as db:
-        assert find_event(db, charge_id="expired") is None
+        assert not db.exec(select(PaymentEvent)).all()
         assert db.get(Subscription, 1) is None
 
 

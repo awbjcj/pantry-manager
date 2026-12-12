@@ -31,6 +31,10 @@ class AuthorizationStamp:
     household_id: int
     generation: int
 
+    @classmethod
+    def from_user(cls, user: User) -> AuthorizationStamp:
+        return cls(user.id, user.household_id, user.membership_generation)
+
 
 def stamped_user(session: Session, stamp: object) -> User | None:
     if not isinstance(stamp, AuthorizationStamp):

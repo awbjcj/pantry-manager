@@ -161,9 +161,10 @@ class StorageDecision:
     source: StorageSource
     cache_was_hit: bool
     cost_micros_usd: int | None = 0
+    confidence: float = 0.0
 
 
-async def resolve_storage_days(
+async def estimate_storage_days(
     session: Session,
     *,
     household_id: int,
@@ -172,7 +173,7 @@ async def resolve_storage_days(
     food_name: str,
     search: ShelfLifeSearchClient | None = None,
 ) -> StorageDecision:
-    """cache -> curated FoodKeeper table -> web search -> conservative default."""
+    """Look up one duration without taking SQLite's write lock."""
     config = _STATE_CONFIG[state]
     key = storage_cache_key(normalized_name, state)
 
@@ -182,13 +183,8 @@ async def resolve_storage_days(
 
     table_days = config.table.get(_canonical_name(normalized_name))
     if table_days is not None:
-        put_cached(
-            session, household_id, key,
-            days=table_days, category=None, confidence=0.9,
-            source="llm", commit=False,
-        )
         return StorageDecision(
-            days=table_days, source=config.source_foodkeeper, cache_was_hit=False
+            days=table_days, source=config.source_foodkeeper, cache_was_hit=False, confidence=0.9,
         )
 
     search_cost: int | None = 0
@@ -203,24 +199,51 @@ async def resolve_storage_days(
         days = resolve_search_days(result) if result is not None else None
         if days is not None:
             assert result is not None
-            put_cached(
-                session, household_id, key,
-                days=days, category=None, confidence=result.confidence,
-                source="llm", commit=False,
-            )
             return StorageDecision(
                 days=days, source=config.source_llm, cache_was_hit=False,
-                cost_micros_usd=search_cost,
+                cost_micros_usd=search_cost, confidence=result.confidence,
             )
 
-    put_cached(
-        session, household_id, key,
-        days=config.default_days, category=None, confidence=0.0,
-        source="llm", commit=False,
-    )
     return StorageDecision(
         days=config.default_days, source=config.source_default, cache_was_hit=False,
         cost_micros_usd=search_cost,
+    )
+
+
+def cache_storage_days(
+    session: Session, *, household_id: int, key: str, estimate: StorageDecision,
+) -> StorageDecision:
+    """Prefer a correction or an earlier lot's cache write over a late estimate."""
+    cached = get_cached(session, household_id, key)
+    if cached is None:
+        cached = put_cached(
+            session, household_id, key, days=estimate.days, category=None,
+            confidence=estimate.confidence, commit=False,
+        )
+        if cached.source != "user_correction" and cached.days == estimate.days:
+            return estimate
+    return StorageDecision(
+        days=cached.days, source="cache", cache_was_hit=True,
+        cost_micros_usd=estimate.cost_micros_usd,
+    )
+
+
+async def resolve_storage_days(
+    session: Session,
+    *,
+    household_id: int,
+    state: StorageState,
+    normalized_name: str,
+    food_name: str,
+    search: ShelfLifeSearchClient | None = None,
+) -> StorageDecision:
+    estimate = await estimate_storage_days(
+        session, household_id=household_id, state=state, normalized_name=normalized_name,
+        food_name=food_name, search=search,
+    )
+    return cache_storage_days(
+        session, household_id=household_id,
+        key=storage_cache_key(normalized_name, state), estimate=estimate,
     )
 
 

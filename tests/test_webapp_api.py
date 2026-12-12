@@ -331,6 +331,28 @@ async def test_invalid_json_requests_are_client_errors(web_state, raw):
     assert not payments.checkouts
 
 
+@pytest.mark.parametrize("method,path", [("PATCH", "/api/account"), ("POST", "/api/checkout")])
+async def test_revocation_while_reading_request_prevents_mutation(web_state, monkeypatch, method, path):
+    sessions, payments, app = web_state
+
+    async def revoked_during_read(_request, _lang):
+        with sessions() as session:
+            session.get(User, 42).membership_active = False
+            session.commit()
+        return {
+            "householdName": "Changed", "timeZone": "UTC", "digestHour": 9,
+            "language": "fr", "provider": "openai", "sku": "family_monthly",
+        }
+
+    monkeypatch.setattr("app.webapp._json_object", revoked_during_read)
+    async with TestClient(TestServer(app)) as client:
+        response = await client.request(method, path, headers={"Authorization": _auth(42)})
+        assert response.status == 401
+    with sessions() as session:
+        assert session.get(Household, 1).name == "The Chen kitchen"
+    assert not payments.checkouts
+
+
 @pytest.mark.parametrize("field,value", [
     ("timeZone", ""), ("timeZone", "/invalid"),
     ("digestHour", 9.5), ("digestHour", True), ("householdName", None),
@@ -410,6 +432,33 @@ async def test_checkout_and_cancel_renewal_preserve_paid_period(web_state):
         assert sub.tier == "family" and sub.status == "active"
         assert sub.cancel_at_period_end is True
         assert payments.cancellations == [(42, "charge-1")]
+
+
+async def test_cancel_does_not_mark_a_replacement_subscription(web_state, monkeypatch):
+    sessions, payments, app = web_state
+    with sessions() as session:
+        sub = session.get(Subscription, 1)
+        sub.tier = "family"
+        sub.telegram_charge_id = "original"
+        sub.payer_telegram_id = 42
+        session.commit()
+
+    async def replace_while_cancelling(*, user_id, charge_id):
+        assert (user_id, charge_id) == (42, "original")
+        with sessions() as session:
+            sub = session.get(Subscription, 1)
+            sub.telegram_charge_id = "replacement"
+            session.commit()
+        return True
+
+    monkeypatch.setattr(payments, "cancel_subscription", replace_while_cancelling)
+    async with TestClient(TestServer(app)) as client:
+        response = await client.post(
+            "/api/subscription/cancel", headers={"Authorization": _auth(42)}
+        )
+        assert response.status == 409
+    with sessions() as session:
+        assert not session.get(Subscription, 1).cancel_at_period_end
 
 
 @pytest.mark.asyncio

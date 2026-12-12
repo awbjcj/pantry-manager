@@ -3,12 +3,15 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+from collections.abc import Callable
 from dataclasses import dataclass
-from datetime import date
+from datetime import date, datetime
 
 from sqlmodel import Session
 
+from app.billing import meter
 from app.cache import put_cached
+from app.messaging.identity_service import AuthorizationStamp, stamped_user
 from app.models import PantryItem, Receipt
 
 # The shelf-life search contract now lives in its own module. Re-exported here so
@@ -38,6 +41,7 @@ async def refine_receipt_items(
     household_id: int,
     item_ids: list[int],
     today: date,
+    may_update: Callable[[], bool] | None = None,
 ) -> RefineResult:
     from app.pantry_service import (
         is_untouched,  # local import to avoid circular at module level
@@ -73,20 +77,18 @@ async def refine_receipt_items(
     # Apply phase: sequential and single-session. Re-check is_untouched so a user
     # edit committed during the search is never clobbered; accrue search cost even
     # when the write is skipped, matching the pre-concurrency behaviour.
+    costs = [r.cost_micros_usd for r in results if r.cost_micros_usd is not None]
+    total_cost = sum(costs) if costs else None
+    if may_update is not None and not may_update():
+        return RefineResult([], total_cost)
     updated: list[int] = []
-    total_cost = 0
-    saw_cost = False
     for (item_id, name, category), result in zip(snapshots, results):
-        if result.cost_micros_usd is not None:
-            total_cost += result.cost_micros_usd
-            saw_cost = True
         days = resolve_search_days(result)
         if days is None:
             continue
-        item = session.get(PantryItem, item_id)
+        item = session.get(PantryItem, item_id, populate_existing=True)
         if item is None:
             continue
-        session.refresh(item)            # pick up any change committed during the await
         # A rename or category correction leaves the item active, but the
         # search describes the old food and must not populate the new cache key.
         if (
@@ -108,24 +110,40 @@ async def refine_receipt_items(
         assert item.id is not None
         updated.append(item.id)
     session.commit()
-    return RefineResult(updated, total_cost if saw_cost else None)
+    return RefineResult(updated, total_cost)
 
 
-def _accrue_receipt_cost(session, receipt_id, add_micros):
+def _accrue_receipt_cost(
+    session: Session, receipt_id: int, add_micros: int | None, *,
+    household_id: int, provider: str, now: datetime,
+) -> Receipt | None:
+    # Undo can delete the receipt during the search, but the provider still billed us.
+    receipt = session.get(Receipt, receipt_id, populate_existing=True)
+    if receipt is not None and receipt.household_id != household_id:
+        receipt = None
     if not add_micros:
-        return
-    receipt = session.get(Receipt, receipt_id)
-    if receipt is None:
-        return
-    receipt.llm_cost_micros_usd = (receipt.llm_cost_micros_usd or 0) + add_micros
-    session.add(receipt)
-    session.commit()
+        return receipt
+    if receipt is not None:
+        receipt.llm_cost_micros_usd = (receipt.llm_cost_micros_usd or 0) + add_micros
+        session.add(receipt)
+    if meter.METERING_ENABLED:
+        meter.commit(
+            session, household_id=household_id, op="search", provider=provider,
+            cost_micros=add_micros, charge_action=False, now=now,
+        )
+    else:
+        session.commit()
+    return receipt
 
 
-def _refresh_summary_from_db(session, summary):
+def _refresh_summary_from_db(session, summary, receipt):
     for idx, item_id in enumerate(summary.inserted_item_ids):
         item = session.get(PantryItem, item_id)
-        if item is None:
+        if (
+            item is None
+            or item.household_id != receipt.household_id
+            or item.source_receipt_id != receipt.id
+        ):
             continue
         summary.inserted_item_expires_on[idx] = item.expires_on
         summary.inserted_item_shelf_life_days[idx] = item.shelf_life_days
@@ -137,23 +155,32 @@ async def run_receipt_refine(
     *,
     item_ids: list[int],
     summary,
-    household_id: int,
+    authorization: AuthorizationStamp,
     receipt_id: int,
+    provider: str,
+    now: datetime,
     today: date,
 ) -> frozenset:
     with session_factory() as session:
+        household_id = authorization.household_id
+        receipt = session.get(Receipt, receipt_id)
+        if (
+            receipt is None
+            or receipt.household_id != household_id
+            or stamped_user(session, authorization) is None
+        ):
+            return frozenset()
         result = await refine_receipt_items(
             session, search, household_id=household_id, item_ids=item_ids, today=today,
+            may_update=lambda: stamped_user(session, authorization) is not None,
         )
-        receipt_exists = session.get(Receipt, receipt_id) is not None
-        if receipt_exists:
-            _accrue_receipt_cost(session, receipt_id, result.total_cost_micros)
-        if not result.updated_ids or not receipt_exists:
-            # No updates, or the receipt was fully undone (deleted) while the
-            # web search was in flight — suppress the edit so we don't resurrect
-            # the "Undone" message with a live Undo button.
+        receipt = _accrue_receipt_cost(
+            session, receipt_id, result.total_cost_micros,
+            household_id=household_id, provider=provider, now=now,
+        )
+        if receipt is None or not result.updated_ids:
             return frozenset()
-        _refresh_summary_from_db(session, summary)
+        _refresh_summary_from_db(session, summary, receipt)
         return frozenset(result.updated_ids)
 
 

@@ -2,16 +2,19 @@ from datetime import UTC, date, datetime, timedelta
 from unittest.mock import AsyncMock, MagicMock
 
 import pytest
-from sqlmodel import Session, SQLModel, create_engine
+from sqlmodel import Session, create_engine, select
 
 import app.bot as bot_mod
 from app import handler_support
+from app.billing import meter
 from app.cache import get_cached
 from app.client_set import PerUserClients
 from app.correction_service import propose_add
+from app.ingest_service import IngestSummary
 from app.llm import LLMResult, ParsedItem, ParseResult, ProposedAddItem
-from app.models import Household, PantryItem, Receipt, User
-from app.pantry_service import compute_stats, move_to_storage
+from app.messaging.identity_service import AuthorizationStamp
+from app.models import Household, PantryItem, QuotaUsage, Receipt, User
+from app.pantry_service import compute_stats, move_to_storage, undo_receipt
 from app.refine_service import (
     SEARCH_MIN_CONFIDENCE,
     AnthropicSearchClient,
@@ -19,6 +22,7 @@ from app.refine_service import (
     _accrue_receipt_cost,
     refine_receipt_items,
     resolve_search_days,
+    run_receipt_refine,
 )
 from tests.fakes import FakeLLMClient, FakeSearchClient, FakeTextLLMClient
 
@@ -282,23 +286,21 @@ async def test_refine_skips_low_confidence_keeps_estimate(session):
 
 
 @pytest.mark.asyncio
-async def test_handle_photo_spawns_refine_and_edits_message(monkeypatch):
+@pytest.mark.parametrize(
+    "membership_change", [None, "during_download", "during_parse", "before_search", "during_search"]
+)
+async def test_handle_photo_spawns_refine_and_edits_message(
+    monkeypatch, session_factory, membership_change, caplog
+):
     monkeypatch.setattr(handler_support, "ALLOWED_TELEGRAM_USER_ID", 1)
+    caplog.set_level("INFO", logger="app.handlers.meta")
 
-    # In-memory DB with a seeded user
-    engine = create_engine("sqlite:///:memory:")
-    SQLModel.metadata.create_all(engine)
-    with Session(engine) as db:
-        household = Household(created_at=datetime.now(UTC))
-        db.add(household)
-        db.commit()
-        db.refresh(household)
-        assert household.id is not None
-        db.add(User(telegram_id=1, chat_id=1, household_id=household.id,
-                    created_at=datetime.now(UTC)))
-        db.commit()
-    def session_factory():
-        return Session(engine)
+    def rejoin():
+        with session_factory() as session:
+            user = session.get(User, 1)
+            assert user is not None
+            user.membership_generation += 1
+            session.commit()
 
     # FakeLLMClient: returns one food item (Kefir, 7d, conf=0.9) → cache miss
     llm = FakeLLMClient(
@@ -331,9 +333,6 @@ async def test_handle_photo_spawns_refine_and_edits_message(monkeypatch):
     # spawn just captures the coroutine; does NOT run it
     captured: list = []
 
-    def spawn(coro):
-        captured.append(coro)
-
     # Stub message
     sent_msg = MagicMock()
     sent_msg.message_id = 99
@@ -346,7 +345,20 @@ async def test_handle_photo_spawns_refine_and_edits_message(monkeypatch):
     msg.photo = [photo_obj]
     msg.answer = AsyncMock(return_value=sent_msg)
 
-    photo_downloader = AsyncMock(return_value=b"jpg")
+    async def photo_downloader(file_id):
+        if membership_change == "during_download":
+            rejoin()
+        return b"jpg"
+
+    if membership_change == "during_parse":
+        parse = llm.extract_items_from_image
+
+        async def rejoin_during_parse(*args, **kwargs):
+            rejoin()
+            return await parse(*args, **kwargs)
+
+        monkeypatch.setattr(llm, "extract_items_from_image", rejoin_during_parse)
+
     def now_provider(tz):
         return datetime(2026, 5, 28, tzinfo=UTC)
 
@@ -356,18 +368,49 @@ async def test_handle_photo_spawns_refine_and_edits_message(monkeypatch):
         now_provider=now_provider,
         clients=PerUserClients.for_tests(image=llm, search=search),
         photo_downloader=photo_downloader,
-        spawn=spawn,
+        spawn=captured.append,
         bot=stub_bot,
     )
 
     # The progress ack was sent once; the result was edited into it
     msg.answer.assert_awaited_once()
+    if membership_change in {"during_download", "during_parse"}:
+        assert llm.calls == ([] if membership_change == "during_download" else [b"jpg"])
+        assert not captured
+        sent_msg.edit_text.assert_not_awaited()
+        with session_factory() as session:
+            assert session.exec(select(Receipt)).all() == []
+            assert session.exec(select(PantryItem)).all() == []
+        return
 
     # Exactly one coroutine was captured (not yet run)
     assert len(captured) == 1
 
-    # Now run the background coroutine deterministically
+    if membership_change == "before_search":
+        rejoin()
+    elif membership_change == "during_search":
+        lookup = search.lookup_shelf_life
+
+        async def rejoin_during_search(**kwargs):
+            rejoin()
+            return await lookup(**kwargs)
+
+        monkeypatch.setattr(search, "lookup_shelf_life", rejoin_during_search)
+
     await captured[0]
+    assert all(not hasattr(record, "photo_file_id") for record in caplog.records)
+    assert search.calls == ([] if membership_change == "before_search" else ["Kefir"])
+    with session_factory() as session:
+        usage = session.exec(select(QuotaUsage)).one()
+        assert usage.cost_micros_used == (400 if search.calls else 100)
+        assert (usage.receipts_used, usage.actions_used, usage.search_used) == (1, 0, 0)
+    if membership_change:
+        stub_bot.edit_message_text.assert_not_awaited()
+        with session_factory() as session:
+            assert session.exec(select(PantryItem)).one().shelf_life_days == 7
+            receipt = session.exec(select(Receipt)).one()
+            assert receipt.llm_cost_micros_usd == (400 if search.calls else 100)
+        return
 
     # The bot should have edited the message
     stub_bot.edit_message_text.assert_awaited_once()
@@ -510,7 +553,9 @@ async def test_anthropic_search_client_handles_transport_error():
     assert result.cost_micros_usd is None
 
 
-def test_accrued_search_cost_shows_in_stats(session):
+@pytest.mark.parametrize("metered", [False, True])
+def test_accrued_search_cost_shows_in_stats(session, metered, monkeypatch):
+    monkeypatch.setattr(meter, "METERING_ENABLED", metered)
     r = Receipt(
         household_id=1,
         photo_file_id="r1",
@@ -521,9 +566,14 @@ def test_accrued_search_cost_shows_in_stats(session):
     )
     session.add(r)
     session.commit()
-    _accrue_receipt_cost(session, r.id, 300)  # simulate refine search cost
+    assert r.id is not None
+    _accrue_receipt_cost(
+        session, r.id, 300, household_id=1, provider="anthropic", now=datetime.now(UTC)
+    )
+    session.rollback()  # Only committed spend should be visible.
     stats = compute_stats(session, household_id=1, now=datetime.now(UTC))
     assert stats.total_cost_micros_usd == 1300
+    assert bool(session.exec(select(QuotaUsage)).all()) == metered
 
 
 # ---------------------------------------------------------------------------
@@ -632,263 +682,88 @@ async def test_refine_skips_item_touched_during_search(session):
     assert item.status == "removed"
 
 
-@pytest.mark.asyncio
-async def test_run_receipt_refine_refreshes_summary_and_accrues_cost():
-    from sqlmodel import Session, SQLModel, create_engine
-
-    from app.ingest_service import IngestSummary
-    from app.refine_service import run_receipt_refine
-
-    engine = create_engine("sqlite:///:memory:")
-    SQLModel.metadata.create_all(engine)
-    def factory():
-        return Session(engine)
-    with factory() as s:
-        household = Household(created_at=datetime.now(UTC))
-        s.add(household)
-        s.commit()
-        s.refresh(household)
-        assert household.id is not None
-        s.add(User(telegram_id=1, chat_id=1, household_id=household.id, created_at=datetime.now(UTC)))
-        r = Receipt(
-            household_id=household.id,
+@pytest.mark.parametrize(
+    "confidence,search_cost,undo_at,expected_days",
+    [
+        pytest.param(0.95, 300, None, 14, id="refreshed"),
+        pytest.param(0.3, 200, None, 7, id="low-confidence-still-costs"),
+        pytest.param(0.95, 300, "before", 7, id="undone-before-search"),
+        pytest.param(0.95, 300, "during", 7, id="undone-during-search"),
+    ],
+)
+async def test_run_receipt_refine(
+    session_factory, confidence, search_cost, undo_at, expected_days, monkeypatch
+):
+    now = datetime(2026, 5, 28, tzinfo=UTC)
+    today = now.date()
+    with session_factory() as session:
+        receipt = Receipt(
+            household_id=1,
             photo_file_id="r1",
-            purchase_date=date(2026, 5, 28),
+            purchase_date=today,
             purchase_date_source="receipt",
-            scanned_at=datetime.now(UTC),
+            scanned_at=now,
             llm_cost_micros_usd=1000,
         )
-        s.add(r)
-        s.commit()
-        s.refresh(r)
-        item = PantryItem(
-            household_id=household.id,
-            raw_name="Kefir",
-            normalized_name="kefir",
-            category="dairy",
-            qty=1.0,
-            unit=None,
-            purchased_on=date(2026, 5, 28),
-            shelf_life_days=7,
-            shelf_life_source="llm",
-            ingest_shelf_life_source="llm",
-            expires_on=date(2026, 6, 4),
-            status="active",
-            created_via="receipt",
-            source_receipt_id=r.id,
-            created_at=datetime.now(UTC),
-        )
-        s.add(item)
-        s.commit()
-        s.refresh(item)
-        receipt_id, item_id = r.id, item.id
+        session.add(receipt)
+        session.flush()
+        receipt_id = receipt.id
+        item_id = _item(session, "Kefir", days=7, rid=receipt_id).id
         assert receipt_id is not None and item_id is not None
+        if undo_at == "before":
+            undo_receipt(session, household_id=1, receipt_id=receipt_id, now=now)
 
     summary = IngestSummary(
         receipt_id=receipt_id,
         inserted_food_count=1,
         inserted_item_ids=[item_id],
         inserted_item_names=["Kefir"],
-        inserted_item_expires_on=[date(2026, 6, 4)],
+        inserted_item_expires_on=[today + timedelta(days=7)],
         inserted_item_shelf_life_days=[7],
-        purchase_date=date(2026, 5, 28),
-        purchase_date_assumed=False,
+        purchase_date=today,
         cost_micros_usd=1000,
         uncached_item_ids=[item_id],
     )
     search = FakeSearchClient(
-        default=ShelfLifeSearchResult(days=14, confidence=0.95, cost_micros_usd=300)
+        default=ShelfLifeSearchResult(days=14, confidence=confidence, cost_micros_usd=search_cost)
     )
+    if undo_at == "during":
+        lookup = search.lookup_shelf_life
+
+        async def undo_during_search(**kwargs):
+            with session_factory() as session:
+                undo_receipt(session, household_id=1, receipt_id=receipt_id, now=now)
+            return await lookup(**kwargs)
+
+        monkeypatch.setattr(search, "lookup_shelf_life", undo_during_search)
 
     refined = await run_receipt_refine(
-        factory,
+        session_factory,
         search,
         item_ids=[item_id],
         summary=summary,
-        household_id=1,
+        authorization=AuthorizationStamp(user_id=1, household_id=1, generation=0),
         receipt_id=receipt_id,
-        today=date(2026, 5, 28),
+        provider="anthropic",
+        now=now,
+        today=today,
     )
-    assert refined == frozenset({item_id})
-    # summary refreshed in place to the new shelf life/expiry
-    assert summary.inserted_item_shelf_life_days == [14]
-    assert summary.inserted_item_expires_on == [date(2026, 5, 28) + timedelta(days=14)]
-    # cost accrued onto the receipt
-    with factory() as s:
-        rcpt = s.get(Receipt, receipt_id)
-        assert rcpt is not None
-        assert rcpt.llm_cost_micros_usd == 1300
-
-
-@pytest.mark.asyncio
-async def test_run_receipt_refine_suppresses_edit_when_receipt_undone():
-    # If the receipt was fully undone (deleted) by the time the search returns,
-    # run_receipt_refine must report nothing refined so the caller does not
-    # resurrect the "Undone" message with a live Undo button.
-    from sqlmodel import Session, SQLModel, create_engine
-
-    from app.ingest_service import IngestSummary
-    from app.refine_service import run_receipt_refine
-
-    engine = create_engine("sqlite:///:memory:")
-    SQLModel.metadata.create_all(engine)
-    def factory():
-        return Session(engine)
-    with factory() as s:
-        household = Household(created_at=datetime.now(UTC))
-        s.add(household)
-        s.commit()
-        s.refresh(household)
-        assert household.id is not None
-        s.add(User(telegram_id=1, chat_id=1, household_id=household.id, created_at=datetime.now(UTC)))
-        r = Receipt(
-            household_id=household.id,
-            photo_file_id="r1",
-            purchase_date=date(2026, 5, 28),
-            purchase_date_source="receipt",
-            scanned_at=datetime.now(UTC),
-            llm_cost_micros_usd=1000,
-        )
-        s.add(r)
-        s.commit()
-        s.refresh(r)
-        item = PantryItem(
-            household_id=household.id,
-            raw_name="Kefir",
-            normalized_name="kefir",
-            category="dairy",
-            qty=1.0,
-            unit=None,
-            purchased_on=date(2026, 5, 28),
-            shelf_life_days=7,
-            shelf_life_source="llm",
-            ingest_shelf_life_source="llm",
-            expires_on=date(2026, 6, 4),
-            status="active",
-            created_via="receipt",
-            source_receipt_id=r.id,
-            created_at=datetime.now(UTC),
-        )
-        s.add(item)
-        s.commit()
-        s.refresh(item)
-        receipt_id, item_id = r.id, item.id
-        assert receipt_id is not None and item_id is not None
-
-    summary = IngestSummary(
-        receipt_id=receipt_id,
-        inserted_food_count=1,
-        inserted_item_ids=[item_id],
-        inserted_item_names=["Kefir"],
-        inserted_item_expires_on=[date(2026, 6, 4)],
-        inserted_item_shelf_life_days=[7],
-        purchase_date=date(2026, 5, 28),
-        purchase_date_assumed=False,
-        cost_micros_usd=1000,
-        uncached_item_ids=[item_id],
-    )
-    search = FakeSearchClient(
-        default=ShelfLifeSearchResult(days=14, confidence=0.95, cost_micros_usd=300)
-    )
-
-    # Receipt fully undone (deleted) before refine completes; item still active.
-    with factory() as s:
-        s.delete(s.get(Receipt, receipt_id))
-        s.commit()
-
-    refined = await run_receipt_refine(
-        factory,
-        search,
-        item_ids=[item_id],
-        summary=summary,
-        household_id=1,
-        receipt_id=receipt_id,
-        today=date(2026, 5, 28),
-    )
-    assert refined == frozenset()
-
-
-@pytest.mark.asyncio
-async def test_run_receipt_refine_accrues_cost_even_when_nothing_refined():
-    # When all searches return low-confidence results (no item updates),
-    # the search cost must still be accrued on the receipt so /stats is accurate.
-    from app.ingest_service import IngestSummary
-    from app.refine_service import run_receipt_refine
-
-    engine = create_engine("sqlite:///:memory:")
-    SQLModel.metadata.create_all(engine)
-    def factory():
-        return Session(engine)
-    with factory() as s:
-        household = Household(created_at=datetime.now(UTC))
-        s.add(household)
-        s.commit()
-        s.refresh(household)
-        assert household.id is not None
-        s.add(User(telegram_id=1, chat_id=1, household_id=household.id, created_at=datetime.now(UTC)))
-        r = Receipt(
-            household_id=household.id,
-            photo_file_id="r1",
-            purchase_date=date(2026, 5, 28),
-            purchase_date_source="receipt",
-            scanned_at=datetime.now(UTC),
-            llm_cost_micros_usd=1000,
-        )
-        s.add(r)
-        s.commit()
-        s.refresh(r)
-        item = PantryItem(
-            household_id=household.id,
-            raw_name="Kefir",
-            normalized_name="kefir",
-            category="dairy",
-            qty=1.0,
-            unit=None,
-            purchased_on=date(2026, 5, 28),
-            shelf_life_days=7,
-            shelf_life_source="llm",
-            ingest_shelf_life_source="llm",
-            expires_on=date(2026, 6, 4),
-            status="active",
-            created_via="receipt",
-            source_receipt_id=r.id,
-            created_at=datetime.now(UTC),
-        )
-        s.add(item)
-        s.commit()
-        s.refresh(item)
-        receipt_id, item_id = r.id, item.id
-        assert receipt_id is not None and item_id is not None
-
-    summary = IngestSummary(
-        receipt_id=receipt_id,
-        inserted_food_count=1,
-        inserted_item_ids=[item_id],
-        inserted_item_names=["Kefir"],
-        inserted_item_expires_on=[date(2026, 6, 4)],
-        inserted_item_shelf_life_days=[7],
-        purchase_date=date(2026, 5, 28),
-        purchase_date_assumed=False,
-        cost_micros_usd=1000,
-        uncached_item_ids=[item_id],
-    )
-    # Low confidence — resolve_search_days returns None, so no item is updated.
-    search = FakeSearchClient(
-        default=ShelfLifeSearchResult(days=14, confidence=0.3, cost_micros_usd=200)
-    )
-
-    refined = await run_receipt_refine(
-        factory,
-        search,
-        item_ids=[item_id],
-        summary=summary,
-        household_id=1,
-        receipt_id=receipt_id,
-        today=date(2026, 5, 28),
-    )
-    assert refined == frozenset()
-    # Search was paid for even though nothing was updated.
-    with factory() as s:
-        rcpt = s.get(Receipt, receipt_id)
-        assert rcpt is not None
-        assert rcpt.llm_cost_micros_usd == 1200
+    assert refined == (frozenset({item_id}) if expected_days == 14 else frozenset())
+    assert summary.inserted_item_shelf_life_days == [expected_days]
+    assert summary.inserted_item_expires_on == [today + timedelta(days=expected_days)]
+    with session_factory() as session:
+        usage = session.exec(select(QuotaUsage)).one_or_none()
+        if undo_at == "before":
+            assert usage is None
+            assert not search.calls
+        else:
+            assert usage is not None and usage.household_id == 1
+            assert usage.period_start == now.replace(tzinfo=None)
+            assert usage.cost_micros_used == search_cost
+            assert (usage.receipts_used, usage.actions_used, usage.search_used) == (0, 0, 0)
+        receipt = session.get(Receipt, receipt_id)
+        if undo_at:
+            assert receipt is None
+        else:
+            assert receipt is not None
+            assert receipt.llm_cost_micros_usd == 1000 + search_cost

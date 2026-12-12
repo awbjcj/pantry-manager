@@ -36,13 +36,13 @@ def _seed_due_item(session_factory) -> None:
 @pytest.mark.asyncio
 async def test_send_digest_marks_last_digest_date(session_factory):
     _seed_due_item(session_factory)
-    sent = await send_digest_once(
-        user_id=1,
-        bot=AsyncMock(),
-        session_factory=session_factory,
-        today_provider=lambda tz: TODAY,
-    )
-    assert sent is True
+    bot = AsyncMock()
+    for expected in (True, False):
+        sent = await send_digest_once(
+            user_id=1, bot=bot, session_factory=session_factory, today_provider=lambda tz: TODAY,
+        )
+        assert sent is expected
+    bot.send_message.assert_awaited_once()
     with session_factory() as db:
         assert db.get(User, 1).last_digest_date == TODAY
 

@@ -178,6 +178,76 @@ def _frozen_parse(name: str = "Ice Cream", category: Category = "dairy"):
     )
 
 
+async def test_receipt_lookups_release_sqlite_and_honor_concurrent_corrections(
+    sqlite_db_path, monkeypatch,
+):
+    import sqlite3
+    from contextlib import closing
+    from unittest.mock import AsyncMock
+
+    from sqlmodel import col, select
+
+    from app import handler_support
+    from app.bot import handle_photo
+    from app.cache import write_user_correction
+    from app.client_set import PerUserClients
+    from app.db import make_engine, make_session_factory
+    from app.frozen_shelf_life import storage_cache_key
+    from app.llm import NameTranslationItem
+    from app.models import Household, Receipt, User
+
+    now = datetime(2026, 6, 8, 12, tzinfo=UTC)
+    monkeypatch.setattr(handler_support, "ALLOWED_TELEGRAM_USER_ID", 1)
+    engine = make_engine(str(sqlite_db_path))
+    factory = make_session_factory(engine)
+    acquired = []
+
+    def check_writable(step):
+        with closing(sqlite3.connect(sqlite_db_path, timeout=0.05)) as other:
+            other.execute("BEGIN IMMEDIATE")
+            other.rollback()
+            acquired.append(step)
+
+    async def download(_):
+        check_writable("download")
+        return b"jpg"
+
+    class Search:
+        async def lookup_shelf_life(self, *, name, category):
+            check_writable(name)
+            if name == "frozen Durian":
+                with factory() as other:
+                    write_user_correction(other, 1, storage_cache_key("durian", "frozen"), days=40)
+            return ShelfLifeSearchResult(days=90, confidence=0.95, cost_micros_usd=100)
+
+    try:
+        with factory() as db:
+            db.add(Household(id=1, created_at=now))
+            db.flush()
+            db.add(User(telegram_id=1, chat_id=1, household_id=1, created_at=now))
+            db.commit()
+        parsed = _frozen_parse("Durian")
+        parsed.parse.items[0].name_translations = [NameTranslationItem(lang="zh", text="榴莲")]
+        parsed.parse.items.extend([_frozen_parse("Taro").parse.items[0]] * 2)
+        msg = SimpleNamespace(
+            from_user=SimpleNamespace(id=1), chat=SimpleNamespace(id=1, type="private"),
+            photo=[SimpleNamespace(file_id="photo")], text=None,
+            answer=AsyncMock(return_value=SimpleNamespace(message_id=1, edit_text=AsyncMock())),
+        )
+        await handle_photo(
+            msg, session_factory=factory, now_provider=lambda tz: now, photo_downloader=download,
+            clients=PerUserClients.for_tests(image=FakeLLMClient(canned=parsed), search=Search()),
+        )
+        assert acquired == ["download", "frozen Durian", "frozen Taro"]
+        with factory() as db:
+            items = db.exec(select(PantryItem).order_by(col(PantryItem.id))).all()
+            assert [item.shelf_life_days for item in items] == [40, 90, 90]
+            assert [item.shelf_life_source for item in items] == ["cache", "frozen_llm", "cache"]
+            assert db.exec(select(Receipt)).one().llm_cost_micros_usd == 210
+    finally:
+        engine.dispose()
+
+
 @pytest.mark.asyncio
 async def test_ingest_marks_frozen_item_with_long_expiry(session):
     today = date(2026, 6, 8)

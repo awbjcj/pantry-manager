@@ -31,6 +31,7 @@ from app.handlers.meta import handle_nl_message, handle_photo
 from app.handlers.pantry import handle_correct_reply
 from app.handlers.plan import handle_plan_current
 from app.i18n import t
+from app.messaging.identity_service import AuthorizationStamp, stamped_user
 from app.renderer import build_undo_keyboard, render_ingest_reply
 from app.telegram_ui import to_aiogram_keyboard
 from app.views import cached_names, ingest_texts
@@ -42,8 +43,8 @@ MAX_IMAGE_BYTES = 10 * 1024 * 1024
 
 @dataclass
 class Workspace:
-    user_id: int
-    household_id: int | None
+    telegram_id: int
+    authorization: AuthorizationStamp | None
     lang: str = "en"
     id: str = field(default_factory=lambda: secrets.token_urlsafe(24))
     cards: dict[int, Any] = field(default_factory=dict)
@@ -70,8 +71,8 @@ class Workspace:
 class AppMessage:
     def __init__(self, transport, *, text="", message_id=None):
         self.bot = transport
-        self.from_user = SimpleNamespace(id=transport.workspace.user_id)
-        self.chat = SimpleNamespace(id=transport.workspace.user_id, type="private")
+        self.from_user = SimpleNamespace(id=transport.workspace.telegram_id)
+        self.chat = SimpleNamespace(id=transport.workspace.telegram_id, type="private")
         # Negative, random IDs cannot collide with real Telegram message IDs.
         self.message_id = message_id or -secrets.randbits(52)
         self.text = text
@@ -153,13 +154,13 @@ class AppTransport:
         return True
 
     async def send_message(self, chat_id, text, **kwargs):
-        if chat_id == self.workspace.user_id:
+        if chat_id == self.workspace.telegram_id:
             return await AppMessage(self).answer(text, **kwargs)
         # Existing household join notifications still go to the other members.
         return await self.real_bot.send_message(chat_id=chat_id, text=text, **kwargs)
 
     async def edit_message_text(self, *, chat_id, message_id, text, **kwargs):
-        if chat_id != self.workspace.user_id or message_id not in self.workspace.cards:
+        if chat_id != self.workspace.telegram_id or message_id not in self.workspace.cards:
             raise ValueError("card no longer available")
         return await self.workspace.cards[message_id].edit_text(text, **kwargs)
 
@@ -209,24 +210,22 @@ class WorkspaceRuntime:
             "hosted_features_enabled": hosted_features_enabled,
         }
 
-    def get(self, user_id, household_id, lang="en"):
+    def get(self, telegram_id: int, authorization: AuthorizationStamp | None, lang="en"):
         now = time.monotonic()
         for key, old in list(self.workspaces.items()):
             if not old.busy and now - old.touched > 3600:
                 del self.workspaces[key]
-        workspace = self.workspaces.get(user_id)
-        if workspace is not None and workspace.household_id != household_id:
-            # A leave/join must never reveal cards from the previous household.
-            if workspace.busy and workspace.task is not None:
-                workspace.task.cancel()
-            workspace.cards.clear()
-            workspace.notices.clear()
-            workspace.household_id = household_id
-        if workspace is None:
-            if len(self.workspaces) >= 1000:
+        workspace = self.workspaces.get(telegram_id)
+        if workspace is None or workspace.authorization != authorization:
+            if workspace is None and len(self.workspaces) >= 1000:
                 raise web.HTTPServiceUnavailable(text=t("miniapp.capacity", lang))
-            workspace = Workspace(user_id, household_id)
-            self.workspaces[user_id] = workspace
+            # Isolate late answers from the previous membership. Keep the
+            # cancelling job tracked until its child tasks have stopped.
+            task = workspace.task if workspace is not None and workspace.busy else None
+            if task is not None:
+                task.cancel()
+            workspace = Workspace(telegram_id, authorization, task=task)
+            self.workspaces[telegram_id] = workspace
         workspace.lang = lang
         workspace.touched = now
         if not workspace.busy:
@@ -273,12 +272,24 @@ class WorkspaceRuntime:
             task.cancel()
         await asyncio.gather(*tasks, return_exceptions=True)
 
+    def _check_membership(self, workspace: Workspace) -> None:
+        if workspace.authorization is None:
+            return
+        with self.deps["session_factory"]() as session:
+            user = stamped_user(session, workspace.authorization)
+            if user is None or user.telegram_id != workspace.telegram_id:
+                raise web.HTTPConflict(text=t("miniapp.expired", workspace.lang))
+
     def submit(self, workspace, body, *, image=None):
         request_id = body.get("requestId")
         if not isinstance(request_id, str) or not 1 <= len(request_id) <= 100:
             raise web.HTTPBadRequest(text=t("miniapp.request_id", workspace.lang))
-        if body.get("workspaceId") != workspace.id:
+        if (
+            self.workspaces.get(workspace.telegram_id) is not workspace
+            or body.get("workspaceId") != workspace.id
+        ):
             raise web.HTTPConflict(text=t("miniapp.expired", workspace.lang))
+        self._check_membership(workspace)
         if request_id in workspace.requests:
             return
         if workspace.busy:
@@ -396,6 +407,7 @@ class WorkspaceRuntime:
         deps["quick_access"] = quick_access
         event = AppMessage(transport, text=body.get("text", ""))
         try:
+            self._check_membership(workspace)
             kind = body["kind"]
             if kind == "command":
                 command = body["command"]
@@ -407,7 +419,8 @@ class WorkspaceRuntime:
                         )
                     group_id = int(body.get("text", ""))
                     chat = await self.bot.get_chat(group_id)
-                    member = await self.bot.get_chat_member(group_id, workspace.user_id)
+                    member = await self.bot.get_chat_member(group_id, workspace.telegram_id)
+                    self._check_membership(workspace)
                     if chat.type not in {
                         "group",
                         "supergroup",

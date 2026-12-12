@@ -11,7 +11,7 @@ from app.billing import meter
 from app.client_set import PerUserClients
 from app.cook.models import RecipeIngredient
 from app.i18n import t
-from app.models import MealPlan, MealPlanEntry, PantryItem
+from app.models import MealPlan, MealPlanEntry, PantryItem, User
 from app.nl_intent import NLIntent
 from app.shopping_service import add_missing, list_pending
 
@@ -213,6 +213,26 @@ async def test_mark_unique_match_applies(session_factory, monkeypatch):
         assert db.get(PantryItem, item_id).status == "eaten"
 
 
+async def test_mark_cannot_run_after_membership_changes_during_parse(session_factory, monkeypatch):
+    monkeypatch.setattr(handler_support, "ALLOWED_TELEGRAM_USER_ID", 1)
+    item_id = _seed_item(session_factory, "yogurt")
+
+    async def parse(*args, **kwargs):
+        with session_factory() as db:
+            db.get(User, 1).membership_generation += 1
+            db.commit()
+        return NLIntent(kind="mark", mark_action="ate", item_name="yogurt")
+
+    agent = FakeIntentAgentSelector()
+    monkeypatch.setattr(agent, "parse", parse)
+    await bot_mod.handle_nl_message(
+        _nl_msg("ate the yogurt"), session_factory=session_factory,
+        now_provider=lambda tz: datetime(2026, 7, 9, tzinfo=UTC), intent_agent=agent,
+    )
+    with session_factory() as db:
+        assert db.get(PantryItem, item_id).status == "active"
+
+
 @pytest.mark.asyncio
 async def test_mark_ambiguous_shows_picker(session_factory, monkeypatch):
     monkeypatch.setattr(handler_support, "ALLOWED_TELEGRAM_USER_ID", 1)
@@ -246,6 +266,25 @@ async def test_mark_no_match_replies_not_found(session_factory, monkeypatch):
         ),
     )
     assert "couldn't find" in _final_text(msg).lower()
+
+
+async def test_add_intent_checks_remaining_quota_after_chat(session_factory, monkeypatch):
+    from tests.fakes import FakeTextLLMClient
+
+    monkeypatch.setattr(handler_support, "ALLOWED_TELEGRAM_USER_ID", 1)
+    monkeypatch.setattr(meter, "BILLING_ENABLED", True)
+    now = datetime(2026, 7, 9, tzinfo=UTC)
+    with session_factory() as db:
+        # Leave one Anthropic chat action, with no units left for parsing an add.
+        for _ in range(9):
+            meter.commit(db, household_id=1, op="chat", provider="anthropic", cost_micros=0, now=now)
+    llm = FakeTextLLMClient(canned_add=([], 100))
+    await bot_mod.handle_nl_message(
+        _nl_msg("bought milk"), session_factory=session_factory, now_provider=lambda tz: now,
+        intent_agent=FakeIntentAgentSelector(intent=NLIntent(kind="add")),
+        clients=PerUserClients.for_tests(text=llm),
+    )
+    assert not llm.add_calls
 
 
 @pytest.mark.asyncio

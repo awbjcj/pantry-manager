@@ -39,7 +39,10 @@ def validate_init_data(
         raise MiniAppAuthError("Telegram authentication is unavailable")
     if not raw:
         raise MiniAppAuthError("missing Telegram init data")
-    pairs = parse_qsl(raw, keep_blank_values=True, strict_parsing=True)
+    try:
+        pairs = parse_qsl(raw, keep_blank_values=True, strict_parsing=True)
+    except ValueError as exc:
+        raise MiniAppAuthError("invalid init data fields") from exc
     values = dict(pairs)
     if len(values) != len(pairs):
         raise MiniAppAuthError("duplicate init data fields")
@@ -50,12 +53,12 @@ def validate_init_data(
     check_string = "\n".join(f"{key}={values[key]}" for key in sorted(values))
     secret = hmac.new(b"WebAppData", bot_token.encode(), hashlib.sha256).digest()
     expected_hash = hmac.new(secret, check_string.encode(), hashlib.sha256).hexdigest()
-    if not hmac.compare_digest(received_hash, expected_hash):
+    if not received_hash.isascii() or not hmac.compare_digest(received_hash, expected_hash):
         raise MiniAppAuthError("invalid init data signature")
 
     try:
         auth_time = datetime.fromtimestamp(int(values["auth_date"]), UTC)
-    except (KeyError, TypeError, ValueError, OSError) as exc:
+    except (KeyError, TypeError, ValueError, OverflowError, OSError) as exc:
         raise MiniAppAuthError("invalid auth date") from exc
     moment = (now or datetime.now(UTC)).astimezone(UTC)
     if auth_time > moment + timedelta(seconds=30) or moment - auth_time > max_age:
@@ -64,8 +67,8 @@ def validate_init_data(
     try:
         user = json.loads(values["user"])
         telegram_id = user["id"]
-        if not isinstance(telegram_id, int):
-            raise TypeError("user id must be an integer")
+        if type(telegram_id) is not int or not 0 < telegram_id < 2**63:
+            raise TypeError("invalid Telegram user id")
     except (KeyError, TypeError, json.JSONDecodeError) as exc:
         raise MiniAppAuthError("invalid user data") from exc
     return MiniAppIdentity(

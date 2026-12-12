@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import UTC, date, datetime, timedelta
 from typing import Any, Literal
@@ -8,7 +9,7 @@ from typing import Any, Literal
 from pydantic import BaseModel, Field
 from sqlmodel import Session
 
-from app.cache import get_cached, put_cached, write_user_correction
+from app.cache import get_cached, write_user_correction
 from app.frozen_shelf_life import storage_cache_key
 from app.i18n import LANGS
 from app.llm import TextLLMClient
@@ -54,12 +55,16 @@ class AddProposal:
     cost_share: int | None
 
 
-class NullDiff(Exception):
-    """Raised when the LLM-parsed diff has no field changes."""
-
-
 class ProposeCorrectError(Exception):
-    """Raised when the LLM-parsed diff cannot be validated."""
+    """The provider returned a result, but there is no usable correction."""
+
+    def __init__(self, message: str, *, cost: int | None = None):
+        super().__init__(message)
+        self.cost = cost
+
+
+class NullDiff(ProposeCorrectError):
+    """Raised when the LLM-parsed diff has no field changes."""
 
 
 CONSERVATIVE_FALLBACK_DAYS = 3
@@ -169,13 +174,13 @@ async def propose_correct(
         and diff.expires_on is None
         and diff.shelf_life_days is None
     ):
-        raise NullDiff()
+        raise NullDiff("no changes", cost=cost)
 
     diff_name_translations = {entry.lang: entry.text for entry in diff.name_translations}
 
     raw_new_name = diff.name.strip() if diff.name is not None else None
     if raw_new_name == "":
-        raise ProposeCorrectError("name cannot be empty")
+        raise ProposeCorrectError("name cannot be empty", cost=cost)
     corrected_name = (
         diff_name_translations.get("en", "").strip()
         if raw_new_name is not None
@@ -202,7 +207,7 @@ async def propose_correct(
     elif new_expires is not None:
         delta = (new_expires - origin).days
         if delta < 1 or delta > 730:
-            raise ProposeCorrectError("expires_on out of range for shelf-life origin")
+            raise ProposeCorrectError("expires_on out of range for shelf-life origin", cost=cost)
         new_days = delta
         back_computed = True
     elif new_days is not None:
@@ -232,7 +237,7 @@ async def propose_correct(
     }
 
     if all(value is None for value in payload_diff.values()):
-        raise NullDiff()
+        raise NullDiff("no changes", cost=cost)
 
     return (
         CorrectPayload(
@@ -327,19 +332,21 @@ async def propose_add(
     today: date,
     tz: str,
     search: ShelfLifeSearchClient | None = None,
+    is_current: Callable[[], bool] | None = None,
 ) -> tuple[list[AddProposal], int | None]:
+    """Resolve proposals without writing. Return all reported parsing and lookup costs."""
     items, total_cost = await llm.parse_add(user_text=user_text, today=today, tz=tz)
-    if not items:
+    if not items or (is_current is not None and not is_current()):
         return [], total_cost
 
     if total_cost is None:
         shares: list[int | None] = [None] * len(items)
     else:
-        base = total_cost // len(items)
-        remainder = total_cost - base * len(items)
+        base, remainder = divmod(total_cost, len(items))
         shares = [base + remainder if index == 0 else base for index in range(len(items))]
 
     proposals: list[AddProposal] = []
+    searched_items: dict[str, tuple[int, str | None]] = {}
     for parsed, cost_share in zip(items, shares):
         normalized = normalize(parsed.name)
         category = parsed.category
@@ -358,26 +365,29 @@ async def propose_add(
             shelf_life_source = "user_correction"
             ingest_source = "manual_user_hint"
         else:
-            cached = get_cached(session, household_id, normalized)
+            cached = searched_items.get(normalized)
+            if cached is None and (row := get_cached(session, household_id, normalized)) is not None:
+                cached = row.days, row.category
             if cached is not None:
-                days = cached.days
+                days, cached_category = cached
                 shelf_life_source = "cache"
                 ingest_source = "cache"
-                category = category or cached.category
+                category = category or cached_category
             else:
                 searched = None
                 if search is not None:
                     search_result = await search.lookup_shelf_life(name=parsed.name, category=category)
                     search_cost = search_result.cost_micros_usd
+                    if search_cost is not None:
+                        total_cost = (total_cost or 0) + search_cost
+                    if is_current is not None and not is_current():
+                        return [], total_cost
                     searched = resolve_search_days(search_result)
                 if searched is not None:
                     days = searched
                     shelf_life_source = "websearch"
                     ingest_source = "llm"
-                    put_cached(
-                        session, household_id, normalized, days=days,
-                        category=category, confidence=0.9, source="llm", commit=False,
-                    )
+                    searched_items[normalized] = days, category
                 else:
                     default = lookup_default(normalized)
                     if default is not None:

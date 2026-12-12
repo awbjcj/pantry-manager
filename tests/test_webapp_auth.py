@@ -55,19 +55,16 @@ def test_validate_init_data_rejects_tampering():
         validate_init_data(raw, bot_token=TOKEN, now=NOW)
 
 
-def test_validate_init_data_rejects_stale_and_future_sessions():
+@pytest.mark.parametrize("offset", [timedelta(minutes=-11), timedelta(minutes=1)])
+def test_validate_init_data_rejects_stale_and_future_sessions(offset):
     with pytest.raises(MiniAppAuthError, match="expired"):
-        validate_init_data(
-            _signed(auth_date=NOW - timedelta(minutes=11)),
-            bot_token=TOKEN,
-            now=NOW,
-        )
-    with pytest.raises(MiniAppAuthError, match="expired"):
-        validate_init_data(
-            _signed(auth_date=NOW + timedelta(minutes=1)),
-            bot_token=TOKEN,
-            now=NOW,
-        )
+        validate_init_data(_signed(auth_date=NOW + offset), bot_token=TOKEN, now=NOW)
+
+
+@pytest.mark.parametrize("raw", ["incomplete", "hash=%C3%A9", _signed(user_id=True)])
+def test_invalid_init_data_always_raises_auth_error(raw):
+    with pytest.raises(MiniAppAuthError):
+        validate_init_data(raw, bot_token=TOKEN, now=NOW)
 
 
 def test_validate_init_data_rejects_duplicate_fields():
