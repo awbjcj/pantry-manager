@@ -4,6 +4,7 @@ Use the relevant section alongside [the project instructions](../AGENTS.md). [Lo
 
 ## Identity and entry points
 
+- Both Telegram groups and managed shared conversations use `app/group_service.py::claim_binding`. Only a current, non-banned household owner can claim a chat. Repeating the same claim preserves the original binder and timestamp. A different household cannot replace it. The Mini App also verifies Telegram group admin status. See `tests/test_group_chat.py`, `tests/test_messaging_runtime.py` and `tests/test_miniapp_workspace.py`.
 - `bin/run.py` builds clients and wires the scheduler, dispatcher, web server and messaging runtime. `app/bot.py` registers Telegram handlers. Keep feature code in `app/handlers/` and `app/callbacks/`, with shared dependencies in `app/handler_support.py`. Check `tests/test_handler_architecture.py` when changing registration.
 - For the environment Telegram bot, `resolve_authorization` distinguishes first contact from an existing active member. Local access requires the configured Telegram ID. Hosted mode can also admit new private-chat users through open registration or an invite. Reject banned users. Group commands require current membership and the matching binding. Group traffic cannot create an account. Keep invite redemption and receipt photos private.
 - `app/invite_service.py` checks seats on issue and redemption. Any member can invite. Only the owner removes members and the owner cannot leave. A default invite lasts 24 hours and works once. A family invite uses SQL NULL for unlimited uses until expiry. A database default of 1 would break this. Revoke *all* links the departing member issued, transfer group bindings, and cancel their reminders. Retain the account, deactivate membership and advance its generation. A valid invite can reactivate a former member. Join notifications are localized and best effort.
@@ -27,6 +28,10 @@ Use the relevant section alongside [the project instructions](../AGENTS.md). [Lo
 - Plan against available lots for each day. Keep a working plan until its replacement has meals. Shopping additions should be idempotent. A cooked sheet is pending until confirmed. Only confirmed meals count toward history and novelty. Feedback on cook sessions is a separate metric. Check `tests/test_plan_service.py` and `tests/test_cooked_service.py`.
 
 ## Billing
+
+Record reported recipe costs against the internal spending limit even when no usable result survives. Charge weighted actions only for a successful cook, more recipes, plan creation or day swap. A partially filled plan counts once. Reuse the household and provider from admission and record only the new spend on repeated searches. Degraded plans use no action units. Natural-language parsing is a separate operation.
+
+Use `Subscription.telegram_charge_id` for renewal cancellation and `period_charge_id` for the current paid term. Check the latter again after the refund call, inside the ledger transaction. See [operator refunds](operations.md#operator-bot) for legacy terms.
 
 Local mode disables hosted registration and billing. Hosted metering and enforcement are separate. In `app/billing/meter.py`, admit before work and record usage afterward. Receipt exhaustion blocks ingest. Other paths can degrade to non-model behavior. Quota belongs to the household. Validate payer membership, invoice, amount, currency, recurrence and term at the appropriate payment stages. Record each successful charge once in the same transaction as its entitlement. Keep refunds and operator permissions covered by `tests/test_v60_payments.py` and `tests/test_v60_operator.py`. See [subscription operations](telegram-subscriptions.md).
 
