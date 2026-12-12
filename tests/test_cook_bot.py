@@ -1,14 +1,15 @@
 import asyncio
 from datetime import UTC, datetime, timedelta
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, Mock
 
 import pytest
-from sqlmodel import Session
+from sqlmodel import Session, select
 
 import app.bot as bot_mod
 import app.callbacks.cook as cook_callbacks
 import app.callbacks.routes as callback_routes
 from app import handler_support
+from app.billing.plans import units_for
 from app.bot import handle_cook, handle_cook_callback, run_cook_and_render
 from app.client_set import PerUserClients
 from app.cook.models import (
@@ -20,7 +21,7 @@ from app.cook.models import (
     SelectedItems,
 )
 from app.messaging.identity_service import AuthorizationStamp
-from app.models import CookSession, PantryItem, User
+from app.models import CookSession, PantryItem, QuotaUsage, User
 from tests.fakes import FakeNutritionLLM, FakeRecipeLLM, FakeSelectionLLM
 
 
@@ -549,10 +550,11 @@ def test_more_tap_shows_error_and_restores_done_when_search_raises(user_engine, 
     monkeypatch.setattr(handler_support, "ALLOWED_TELEGRAM_USER_ID", 1)
 
     async def failing_run_cook_more(*args, **kwargs):
+        kwargs["cook"].llm_cost_micros_usd = 73
         raise RuntimeError("source exploded")
 
     monkeypatch.setattr(cook_callbacks, "run_cook_more", failing_run_cook_more)
-    cook_id = _seed_cook(user_engine)
+    cook_id = _seed_cook(user_engine, llm_cost_micros_usd=60)
     cb = _Cb(f"cookmore2:{cook_id}")
     spawn, spawned = _recording_spawn()
 
@@ -570,9 +572,46 @@ def test_more_tap_shows_error_and_restores_done_when_search_raises(user_engine, 
     assert spawned == []
     cb.message.edit_text.assert_awaited()
     with Session(user_engine) as db:
+        usage = db.exec(select(QuotaUsage)).one()
+        assert usage.actions_used == usage.cook_used == 0
+        assert usage.cost_micros_used == 13
         cook = db.get(CookSession, cook_id)
         assert cook is not None
         assert cook.status == "done"
+
+
+async def test_empty_more_search_uses_original_provider_and_only_records_new_cost(
+    user_engine, monkeypatch
+):
+    monkeypatch.setattr(handler_support, "ALLOWED_TELEGRAM_USER_ID", 1)
+    cook_id = _seed_cook(user_engine, llm_cost_micros_usd=60)
+    cb = _Cb(f"cookmore2:{cook_id}")
+
+    def change_provider(*args, **kwargs):
+        with Session(user_engine) as db:
+            user = db.get(User, 1)
+            assert user is not None
+            user.llm_provider = "gemini"
+            db.commit()
+
+    async def empty(*args, **kwargs):
+        kwargs["cook"].llm_cost_micros_usd = 73
+        return []
+
+    cb.answer.side_effect = change_provider
+    monkeypatch.setattr(cook_callbacks, "run_cook_more", empty)
+    recipe, nutrition = Mock(), Mock()
+    await handle_cook_callback(
+        cb, session_factory=lambda: Session(user_engine), now_provider=_NOW,
+        spawn=_recording_spawn()[0], bot=None,
+        clients=PerUserClients.for_tests(recipe=recipe, nutrition=nutrition),
+    )
+    recipe.for_provider.assert_called_once_with("anthropic")
+    nutrition.for_provider.assert_called_once_with("anthropic")
+    with Session(user_engine) as db:
+        usage = db.exec(select(QuotaUsage)).one()
+        assert usage.actions_used == usage.cook_used == 0
+        assert usage.cost_micros_used == 13
 
 
 def test_double_more_tap_claims_done_session_for_only_one_search(user_engine, monkeypatch):
@@ -678,7 +717,8 @@ def test_cook_alt_still_works_on_a_done_session_older_than_the_collect_ttl(user_
         assert cook.status == "done"
 
 
-def test_run_cook_and_render_completes_and_edits(user_engine, monkeypatch):
+@pytest.mark.parametrize("empty", [True, False])
+def test_run_cook_and_render_completes_and_edits(user_engine, monkeypatch, empty):
     monkeypatch.setattr(handler_support, "ALLOWED_TELEGRAM_USER_ID", 1)
     today_dt = datetime(2026, 5, 30, 12, 0, tzinfo=UTC)
     today = today_dt.date()
@@ -710,6 +750,7 @@ def test_run_cook_and_render_completes_and_edits(user_engine, monkeypatch):
                 meal_type="Dinner",
                 cuisine="Italian",
                 selected_item_ids="[]",
+                llm_cost_micros_usd=37,  # already metered on a previous search
                 message_id=99,
                 created_at=now,
                 expires_at=now + timedelta(minutes=10),
@@ -739,6 +780,8 @@ def test_run_cook_and_render_completes_and_edits(user_engine, monkeypatch):
             9,
         )
     )
+    if empty:
+        recipe = FakeRecipeLLM(canned=(RecipeCandidates(candidates=[]), 9))
     nutrition = FakeNutritionLLM(
         canned=(
             NutritionScores(
@@ -770,7 +813,11 @@ def test_run_cook_and_render_completes_and_edits(user_engine, monkeypatch):
         cook = db.get(CookSession, cook_id)
         assert cook is not None
         assert cook.status == "done"
-        assert "Safe" in (cook.candidates_json or "")
+        usage = db.exec(select(QuotaUsage)).one()
+        assert usage.cook_used == (0 if empty else 1)
+        assert usage.actions_used == (0 if empty else units_for("cook", "anthropic"))
+        assert usage.cost_micros_used == (14 if empty else 17)
+        assert ("Safe" in (cook.candidates_json or "")) == (not empty)
     bot.edit_message_text.assert_awaited()  # type: ignore[attr-defined]
 
 

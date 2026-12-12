@@ -135,15 +135,19 @@ def commit(
     provider: str,
     cost_micros: int | None,
     now: datetime,
+    charge_action: bool = True,
 ) -> None:
+    """Keep reported provider spend in the breaker even when a search yielded nothing."""
     if cost_micros is not None and cost_micros < 0:
         raise ValueError("cost_micros must be non-negative")
     if not METERING_ENABLED:
         return
+    if op != "receipt" and not charge_action and not cost_micros:
+        return
     _sub, usage, _limits = _resolve(session, household_id, now)
     if op == "receipt":
         usage.receipts_used += 1
-    else:
+    elif charge_action:
         counter = _RAW_COUNTER[op]
         setattr(usage, counter, getattr(usage, counter) + 1)
         usage.actions_used += units_for(op, provider)

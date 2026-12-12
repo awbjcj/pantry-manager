@@ -382,12 +382,13 @@ class LlmRecipeSource:
             }
             if criteria.steering:
                 regenerate_payload["household_taste"] = criteria.steering
-            regenerated, regen_cost = await self._recipe_llm.fetch_recipes(
-                prompt=_json.dumps(
-                    regenerate_payload,
-                    sort_keys=True,
+            try:
+                regenerated, regen_cost = await self._recipe_llm.fetch_recipes(
+                    prompt=_json.dumps(regenerate_payload, sort_keys=True)
                 )
-            )
+            except Exception as exc:  # noqa: BLE001 - retain the first query's cost
+                log.warning("recipe_regeneration_failed", extra={"error_class": type(exc).__name__})
+                return [], total
             total = _add_known_cost(total, regen_cost)
             if _remaining_budget(remaining_cost_micros, total) == 0:
                 return [], total
@@ -401,12 +402,16 @@ class LlmRecipeSource:
             ]
         if not candidates:
             return [], total
-        nutrition, nutrition_cost = await self._nutrition_llm.score(
-            prompt=_json.dumps(
-                {"candidates": [candidate.model_dump() for candidate in candidates]},
-                sort_keys=True,
+        try:
+            nutrition, nutrition_cost = await self._nutrition_llm.score(
+                prompt=_json.dumps(
+                    {"candidates": [candidate.model_dump() for candidate in candidates]},
+                    sort_keys=True,
+                )
             )
-        )
+        except Exception as exc:  # noqa: BLE001 - retain the recipe cost on scoring failure
+            log.warning("recipe_nutrition_failed", extra={"error_class": type(exc).__name__})
+            return [], total
         total = _add_known_cost(total, nutrition_cost)
         out: list[SourcedRecipe] = []
         for candidate, score in zip(candidates, nutrition.scores):
@@ -423,6 +428,9 @@ class LlmRecipeSource:
 class ChainedRecipeSource:
     def __init__(self, sources: list):
         self._sources = sources
+        # A fresh chain per request tracks spend across days and retries even
+        # when a plan cannot be published or a swap finds no new recipe.
+        self.reported_cost_micros = 0
 
     def available(self) -> bool:
         return any(source.available() for source in self._sources)
@@ -453,6 +461,7 @@ class ChainedRecipeSource:
                 )
                 continue
             total = _add_known_cost(total, cost)
+            self.reported_cost_micros += cost or 0
             safe = [
                 recipe
                 for recipe in recipes

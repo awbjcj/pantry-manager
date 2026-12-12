@@ -111,6 +111,20 @@ def test_meter_rejects_negative_cost(db):
         )
 
 
+def test_unproductive_search_still_protects_the_provider_budget(db, monkeypatch):
+    household_id = _household(db)
+    monkeypatch.setattr(meter, "BILLING_ENABLED", True)
+    meter.commit(
+        db, household_id=household_id, op="plan", provider="gemini",
+        now=NOW, cost_micros=TIERS["free"].cost_breaker_micros, charge_action=False,
+    )
+    decision = meter.admit(
+        db, household_id=household_id, op="cook", provider="gemini", now=NOW
+    )
+    assert not decision.allowed and decision.reason == "cost_breaker"
+    assert decision.snapshot.actions_used == decision.snapshot.per_op["plan"] == 0
+
+
 def test_meter_blocks_an_operation_that_would_overshoot(db, monkeypatch):
     monkeypatch.setattr(meter, "BILLING_ENABLED", True)
     household_id = _household(db)

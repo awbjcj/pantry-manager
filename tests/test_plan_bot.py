@@ -2,17 +2,19 @@ from datetime import UTC, datetime, timedelta
 from unittest.mock import AsyncMock
 
 import pytest
+from sqlmodel import select
 
 import app.bot as bot_mod
 import app.handlers.plan as plan_handlers
 from app import handler_support
+from app.billing.plans import units_for
 from app.cook.models import (
     NutritionScore,
     RecipeCandidate,
     RecipeIngredient,
     SourcedRecipe,
 )
-from app.models import MealPlan, PantryItem
+from app.models import MealPlan, PantryItem, QuotaUsage, User
 from app.week_composer import DaySpec
 
 
@@ -142,8 +144,6 @@ async def test_plan_happy_path_renders_and_persists(session_factory, monkeypatch
     text = ack.edit_text.await_args.args[0]
     assert "Yogurt Bowl" in text and "Chicken Stir Fry" in text
     with session_factory() as db:
-        from sqlmodel import select
-
         plan = db.exec(select(MealPlan)).one()
         assert plan.status == "active"
         assert plan.message_id == 9
@@ -204,8 +204,6 @@ async def test_plan_current_does_not_create_a_plan(session_factory, monkeypatch)
 
     assert "No active meal plan" in msg.answer.await_args.args[0]
     with session_factory() as db:
-        from sqlmodel import select
-
         assert db.exec(select(MealPlan)).first() is None
 
 
@@ -315,8 +313,6 @@ async def test_second_plan_supersedes_first(session_factory, monkeypatch):
     text2 = ack2.edit_text.await_args.args[0]
     assert "Replaced your previous plan" in text2
     with session_factory() as db:
-        from sqlmodel import select
-
         plans = list(db.exec(select(MealPlan)).all())
         assert len(plans) == 2
         statuses = sorted(p.status for p in plans)
@@ -356,8 +352,6 @@ async def _build_plan_for_callbacks(session_factory, *, days_specs, pages):
         composer=composer,
         recipe_sources=[source],
     )
-    from sqlmodel import select
-
     with session_factory() as db:
         plan = db.exec(select(MealPlan)).one()
         return plan.id
@@ -377,6 +371,55 @@ def _pages3(prefix="p"):
         [_sourced(f"{prefix}1", ingredients=["chicken"], external_id=f"{prefix}1")],
         [_sourced(f"{prefix}2", ingredients=["rice"], external_id=f"{prefix}2")],
     ]
+
+
+async def test_plan_uses_the_admitted_provider_price_after_a_settings_change(
+    session_factory, monkeypatch
+):
+    monkeypatch.setattr(handler_support, "ALLOWED_TELEGRAM_USER_ID", 1)
+    _seed_pantry(session_factory, _NOW("UTC").date())
+
+    class ChangingSource(FakeRecipeSource):
+        async def search(self, criteria, *, remaining_cost_micros=None):
+            with session_factory() as db:
+                user = db.get(User, 1)
+                user.llm_provider = "gemini"
+                db.commit()
+            return await super().search(criteria, remaining_cost_micros=remaining_cost_micros)
+
+    await bot_mod.handle_plan(
+        _msg("/plan 3"), session_factory=session_factory, now_provider=_NOW,
+        composer=FakeComposerSelector(specs=_specs3()), recipe_sources=[ChangingSource(_pages3())],
+    )
+    with session_factory() as db:
+        assert db.get(User, 1).llm_provider == "gemini"
+        assert db.exec(select(QuotaUsage)).one().actions_used == units_for("plan", "anthropic")
+
+
+@pytest.mark.parametrize("fail_after_lookup", [False, True])
+async def test_no_plan_records_known_cost_without_spending_actions(
+    session_factory, monkeypatch, fail_after_lookup
+):
+    import app.plan_service as plans
+
+    monkeypatch.setattr(handler_support, "ALLOWED_TELEGRAM_USER_ID", 1)
+    _seed_pantry(session_factory, _NOW("UTC").date())
+    source = FakeRecipeSource([])
+    if fail_after_lookup:
+        def fail(*args, **kwargs):
+            raise RuntimeError("ranking failed")
+
+        monkeypatch.setattr(plans, "_pick", fail)
+
+    await bot_mod.handle_plan(
+        _msg("/plan 3"), session_factory=session_factory, now_provider=_NOW,
+        composer=FakeComposerSelector(specs=_specs3()), recipe_sources=[source],
+    )
+    with session_factory() as db:
+        usage = db.exec(select(QuotaUsage)).one()
+        assert usage.plan_used == usage.actions_used == 0
+        assert usage.cost_micros_used == (100 if fail_after_lookup else 300)
+        assert db.exec(select(MealPlan)).first() is None
 
 
 @pytest.mark.asyncio
@@ -401,6 +444,11 @@ async def test_plan_swap_replaces_entry_and_rerenders(session_factory, monkeypat
     assert cb.message.edit_text.await_args is not None
     text = cb.message.edit_text.await_args.args[0]
     assert "Fresh Yogurt" in text
+    with session_factory() as db:
+        usage = db.exec(select(QuotaUsage)).one()
+        assert usage.plan_used == 2
+        assert usage.actions_used == 2 * units_for("plan", "anthropic")
+        assert usage.cost_micros_used == 400
 
 
 @pytest.mark.asyncio
@@ -425,6 +473,11 @@ async def test_plan_swap_no_result_leaves_message_with_notice(
     assert cb.message.edit_text.await_args is not None
     text = cb.message.edit_text.await_args.args[0]
     assert text == t("plan.no_swap", "en")
+    with session_factory() as db:
+        usage = db.exec(select(QuotaUsage)).one()
+        assert usage.plan_used == 1
+        assert usage.actions_used == units_for("plan", "anthropic")
+        assert usage.cost_micros_used == 400
 
 
 @pytest.mark.asyncio
@@ -487,8 +540,6 @@ async def test_plan_cancel_is_terminal_and_blocks_further_callbacks(
     assert cancel_cb.message.edit_text.await_args is not None
     assert cancel_cb.message.edit_text.await_args.args[0] == t("plan.cancelled", "en")
     with session_factory() as db:
-        from sqlmodel import select
-
         plan = db.exec(select(MealPlan)).one()
         assert plan.status == "cancelled"
 
@@ -520,8 +571,6 @@ async def test_plan_callback_rejects_cross_household(session_factory, monkeypatc
     assert cb.answer.await_args is not None
     assert "not authorized" in cb.answer.await_args.args[0]
     with session_factory() as db:
-        from sqlmodel import select
-
         plan = db.exec(select(MealPlan)).one()
         assert plan.status == "active"
 

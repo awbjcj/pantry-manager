@@ -114,21 +114,21 @@ async def handle_plan_callback(
             return
         profile = profile_from_household(household)
         now = now_provider(user.tz)
+        household_id, provider = user.household_id, user.llm_provider
         decision = admit(
             session,
-            household_id=user.household_id,
+            household_id=household_id,
             op="plan",
-            provider=user.llm_provider,
+            provider=provider,
             now=now,
         )
-        # Finish any quota rollover before waiting for a recipe provider.
-        session.commit()
         source = (
             _plan_source(recipe_sources, clients, user)
             if decision.allowed
             else ChainedRecipeSource(list(recipe_sources))
         )
-        cost_before = plan.cost_micros_usd
+        # Finish any quota rollover before waiting for a recipe provider.
+        session.commit()
         await dispatch_answer(cb)
         try:
             updated = await swap_day(
@@ -141,20 +141,21 @@ async def handle_plan_callback(
                 cost_ceiling_micros=plan_service_mod.PLAN_COST_CEILING_MICROS,
             )
         except Exception as exc:  # noqa: BLE001 - swap must never break the bot
+            session.rollback()
             log.warning("plan_swap_failed", extra={"error_class": type(exc).__name__})
             updated = None
+        commit(
+            session,
+            household_id=household_id,
+            op="plan",
+            provider=provider,
+            cost_micros=source.reported_cost_micros,
+            charge_action=decision.allowed and updated is not None,
+            now=now,
+        )
         if updated is None:
             await edit_or_resend(cb, t("plan.no_swap", user.lang))
             return
-        if decision.allowed:
-            commit(
-                session,
-                household_id=user.household_id,
-                op="plan",
-                provider=user.llm_provider,
-                cost_micros=max(0, plan.cost_micros_usd - cost_before),
-                now=now,
-            )
         text, keyboard = await _render_plan_message(
             session, plan=plan, lang=user.lang, translation_llm=translation_llm
         )

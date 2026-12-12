@@ -150,15 +150,25 @@ async def handle_cook_callback(
                 session.commit()
                 await cb.ack(t("toast.cook_expired", user.lang))
                 return
+            household_id, provider = user.household_id, user.llm_provider
             decision = admit(
                 session,
-                household_id=user.household_id,
+                household_id=household_id,
                 op="cook",
-                provider=user.llm_provider,
+                provider=provider,
                 now=now,
             )
             if not decision.allowed:
                 await cb.ack(t("quota.degraded.more", user.lang), alert=True)
+                return
+            # Resolve both clients before the claim expires the loaded user
+            # and the acknowledgement gives a settings change time to land.
+            try:
+                selected_recipe_llm = clients.recipe(user)
+                selected_nutrition_llm = clients.nutrition(user)
+            except Exception as exc:  # noqa: BLE001 - provider may be unavailable
+                log.warning("cook_more_unavailable", extra={"error_class": type(exc).__name__})
+                await cb.ack(t("cook.fetch_more_failed", user.lang), alert=True)
                 return
             cost_before = cook.llm_cost_micros_usd or 0
             assert cook.id is not None
@@ -182,6 +192,7 @@ async def handle_cook_callback(
             if cook is None:
                 return
             assert cook.id is not None
+            cards = []
             try:
                 try:
                     household = session.get(Household, user.household_id)
@@ -190,8 +201,6 @@ async def handle_cook_callback(
                     else:
                         profile = profile_from_household(household)
                         today = now_provider(user.tz).date()
-                        selected_recipe_llm = clients.recipe(user)
-                        selected_nutrition_llm = clients.nutrition(user)
                         source = ChainedRecipeSource(
                             [
                                 *recipe_sources,
@@ -244,10 +253,11 @@ async def handle_cook_callback(
             finally:
                 commit(
                     session,
-                    household_id=user.household_id,
+                    household_id=household_id,
                     op="cook",
-                    provider=user.llm_provider,
+                    provider=provider,
                     cost_micros=max(0, (cook.llm_cost_micros_usd or 0) - cost_before),
+                    charge_action=bool(cards),
                     now=now,
                 )
                 cook.status = "done"
