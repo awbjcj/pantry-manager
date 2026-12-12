@@ -17,7 +17,7 @@ from app.llm import OpenAILLMClient, ParseResult, _cost_micros
     [
         ("gpt-6.1-terra", 2035),
         ("gpt-6.2-sol", 4070),
-        ("gpt-6.2-astra", 16_280),
+        ("gpt-6.3-astra", 16_280),
         ("gpt-6-luna", 204),
     ],
 )
@@ -93,9 +93,11 @@ async def test_gpt_responses_payload_and_structured_output(cook, model, expected
         (272_001, 200, 300, 100, 545_572),
     ],
 )
-@pytest.mark.parametrize("model", ["gpt-6.1-terra", "gpt-6.2-sol"])
+@pytest.mark.parametrize("model,multiplier", [
+    ("gpt-6.1-terra", 1), ("gpt-6.2-sol", 2), ("gpt-6.3-astra", 8),
+])
 def test_gpt_prices_disjoint_cache_buckets_and_full_request_tier(
-    input_tokens, cache_read, write_30m, write_12h, expected, model,
+    input_tokens, cache_read, write_30m, write_12h, expected, model, multiplier,
 ):
     usage = SimpleNamespace(
         input_tokens=input_tokens, output_tokens=200,
@@ -107,9 +109,7 @@ def test_gpt_prices_disjoint_cache_buckets_and_full_request_tier(
         ),
         output_tokens_details=SimpleNamespace(reasoning_tokens=100),
     )
-    assert _cost_micros(SimpleNamespace(usage=usage), model) == (
-        expected * (2 if model == "gpt-6.2-sol" else 1)
-    )
+    assert _cost_micros(SimpleNamespace(usage=usage), model) == expected * multiplier
 
 
 @pytest.mark.parametrize("details", [

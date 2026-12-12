@@ -82,9 +82,17 @@ def parse_digest_at(arg: str) -> int:
     return hour
 
 
+def _parse_id(raw: str) -> int:
+    """Reject negative IDs and integers outside SQLite's signed range."""
+    value = int(raw)
+    if not 0 <= value < 2**63:
+        raise ValueError("ID out of range")
+    return value
+
+
 def parse_item_id_arg(arg: str) -> int:
     try:
-        return int(arg.lstrip("#"))
+        return _parse_id(arg.lstrip("#"))
     except ValueError as exc:
         raise CommandError(f"expected item id like 42 or #42, got {arg!r}") from exc
 
@@ -183,7 +191,7 @@ def parse_member_id(args: Sequence[str]) -> int:
     if len(args) != 1:
         raise CommandError("usage: /remove <member-id>")
     try:
-        return int(args[0].strip())
+        return _parse_id(args[0].strip())
     except ValueError as exc:
         raise CommandError(f"expected a numeric member id, got {args[0]!r}") from exc
 
@@ -258,20 +266,13 @@ def _parse_pantry_origin(
 def parse_callback(data: str) -> CallbackAction:
     if data == "show:all":
         return CallbackAction(verb="show_all", item_id=None)
-    if data.startswith(("apply:", "cancel:")):
-        verb, _, raw_id = data.partition(":")
-        try:
-            pending_id = int(raw_id)
-        except ValueError as exc:
-            raise CommandError(f"bad pending id {raw_id!r}") from exc
-        return CallbackAction(verb=cast(Verb, verb), item_id=pending_id)
     if data.startswith("undo:"):
         _, _, rest = data.partition(":")
         kind, _, raw_id = rest.partition(":")
         if kind not in ("receipt", "add"):
             raise CommandError(f"unknown undo kind {kind!r}")
         try:
-            target_id = int(raw_id)
+            target_id = _parse_id(raw_id)
         except ValueError as exc:
             raise CommandError(f"bad undo id {raw_id!r}") from exc
         return CallbackAction(verb=cast(Verb, f"undo_{kind}"), item_id=target_id)
@@ -280,119 +281,73 @@ def parse_callback(data: str) -> CallbackAction:
         if len(parts) != 3 or parts[2] not in ("liked", "disliked"):
             raise CommandError(f"bad cookfb data {data!r}")
         try:
-            cook_id = int(parts[1])
+            cook_id = _parse_id(parts[1])
         except ValueError as exc:
             raise CommandError(f"bad cook id {parts[1]!r}") from exc
         verb = "cook_like" if parts[2] == "liked" else "cook_dislike"
         return CallbackAction(verb=cast(Verb, verb), item_id=cook_id)
     for prefix, verb_name in (
+        ("apply:", "apply"),
+        ("cancel:", "cancel"),
         ("cooksave:", "cook_save"),
         ("cookshop:", "cook_shop"),
         ("shopdone:", "shop_done"),
         ("favcook:", "fav_cook"),
+        ("cookalt:", "cook_alt"),
+        ("cookmore2:", "cook_more"),
+        ("cookadj:", "cook_adjust"),
+        ("cookback:", "cook_more_back"),
+        ("cookmade:", "cook_cooked"),
+        ("plan:shop:", "plan_shop"),
+        ("plan:cancel:", "plan_cancel"),
     ):
         if data.startswith(prefix):
-            _, _, raw_id = data.partition(":")
+            raw_id = data.removeprefix(prefix)
             try:
-                target_id = int(raw_id)
+                target_id = _parse_id(raw_id)
             except ValueError as exc:
                 raise CommandError(f"bad id {raw_id!r}") from exc
             return CallbackAction(verb=cast(Verb, verb_name), item_id=target_id)
-    if data.startswith("cookalt:"):
-        _, _, raw_id = data.partition(":")
-        try:
-            cook_id = int(raw_id)
-        except ValueError as exc:
-            raise CommandError(f"bad cook id {raw_id!r}") from exc
-        return CallbackAction(verb="cook_alt", item_id=cook_id)
-    if data.startswith("cookmore2:"):
-        _, _, raw_id = data.partition(":")
-        try:
-            cook_id = int(raw_id)
-        except ValueError as exc:
-            raise CommandError(f"bad cook id {raw_id!r}") from exc
-        return CallbackAction(verb="cook_more", item_id=cook_id)
-    if data.startswith("cookadj:"):
-        _, _, raw_id = data.partition(":")
-        try:
-            cook_id = int(raw_id)
-        except ValueError as exc:
-            raise CommandError(f"bad cook id {raw_id!r}") from exc
-        return CallbackAction(verb="cook_adjust", item_id=cook_id)
     if data.startswith("cookmore:"):
         parts = data.split(":")
         if len(parts) != 3:
             raise CommandError(f"bad cookmore data {data!r}")
         _, raw_id, round_name = parts
         try:
-            cook_id = int(raw_id)
+            cook_id = _parse_id(raw_id)
         except ValueError as exc:
             raise CommandError(f"bad cook id {raw_id!r}") from exc
         return CallbackAction(verb="cook_more_opts", item_id=cook_id, round_name=round_name)
-    if data.startswith("cookback:"):
-        _, _, raw_id = data.partition(":")
-        try:
-            cook_id = int(raw_id)
-        except ValueError as exc:
-            raise CommandError(f"bad cook id {raw_id!r}") from exc
-        return CallbackAction(verb="cook_more_back", item_id=cook_id)
-    if data.startswith("plan:swap:"):
+    if data.startswith(("plan:swap:", "plan:cooked:")):
         parts = data.split(":")
         if len(parts) != 4:
-            raise CommandError(f"bad plan swap data {data!r}")
+            raise CommandError(f"bad plan data {data!r}")
         _, _, raw_id, raw_day = parts
         try:
-            plan_id = int(raw_id)
-            day_index = int(raw_day)
+            plan_id = _parse_id(raw_id)
+            day_index = _parse_id(raw_day)
         except ValueError as exc:
-            raise CommandError(f"bad plan swap data {data!r}") from exc
-        return CallbackAction(verb="plan_swap", item_id=plan_id, option_index=day_index)
-    if data.startswith("plan:shop:"):
-        _, _, raw_id = data.split(":")
-        try:
-            plan_id = int(raw_id)
-        except ValueError as exc:
-            raise CommandError(f"bad plan id {raw_id!r}") from exc
-        return CallbackAction(verb="plan_shop", item_id=plan_id)
-    if data.startswith("plan:cancel:"):
-        _, _, raw_id = data.split(":")
-        try:
-            plan_id = int(raw_id)
-        except ValueError as exc:
-            raise CommandError(f"bad plan id {raw_id!r}") from exc
-        return CallbackAction(verb="plan_cancel", item_id=plan_id)
-    if data.startswith("plan:cooked:"):
-        parts = data.split(":")
-        if len(parts) != 4:
-            raise CommandError(f"bad plan cooked data {data!r}")
-        _, _, raw_id, raw_day = parts
-        try:
-            plan_id = int(raw_id)
-            day_index = int(raw_day)
-        except ValueError as exc:
-            raise CommandError(f"bad plan cooked data {data!r}") from exc
-        return CallbackAction(verb="plan_cooked", item_id=plan_id, option_index=day_index)
+            raise CommandError(f"bad plan data {data!r}") from exc
+        return CallbackAction(
+            verb="plan_swap" if parts[1] == "swap" else "plan_cooked",
+            item_id=plan_id,
+            option_index=day_index,
+        )
     if data.startswith("plan:"):
         raise CommandError(f"unrecognized plan callback {data!r}")
-    if data.startswith("cookmade:"):
-        _, _, raw_id = data.partition(":")
-        try:
-            return CallbackAction(verb="cook_cooked", item_id=int(raw_id))
-        except ValueError as exc:
-            raise CommandError(f"bad cook id {raw_id!r}") from exc
     if data.startswith("cooked:"):
         parts = data.split(":")
         if len(parts) == 4 and parts[1] == "tog":
             try:
                 return CallbackAction(
-                    verb="cooked_toggle", item_id=int(parts[2]), option_index=int(parts[3])
+                    verb="cooked_toggle", item_id=_parse_id(parts[2]), option_index=_parse_id(parts[3])
                 )
             except ValueError as exc:
                 raise CommandError(f"bad cooked data {data!r}") from exc
         if len(parts) == 3 and parts[1] in ("ok", "none"):
             verb = "cooked_confirm" if parts[1] == "ok" else "cooked_none"
             try:
-                return CallbackAction(verb=cast(Verb, verb), item_id=int(parts[2]))
+                return CallbackAction(verb=cast(Verb, verb), item_id=_parse_id(parts[2]))
             except ValueError as exc:
                 raise CommandError(f"bad cooked data {data!r}") from exc
         raise CommandError(f"bad cooked data {data!r}")
@@ -408,12 +363,10 @@ def parse_callback(data: str) -> CallbackAction:
             if round_name not in ("meal", "cuisine", "cuisine_full", "purpose"):
                 raise CommandError(f"bad cookpick data {data!r}")
         try:
-            option_index = int(raw_idx)
-            if option_index < 0:
-                raise CommandError(f"bad cookpick data {data!r}")
+            option_index = _parse_id(raw_idx)
             return CallbackAction(
                 verb="cook_pick",
-                item_id=int(raw_id),
+                item_id=_parse_id(raw_id),
                 option_index=option_index,
                 round_name=round_name,
             )
@@ -427,7 +380,7 @@ def parse_callback(data: str) -> CallbackAction:
         raise CommandError(f"unknown verb {verb!r}")
     back_to, sort_by, page = _parse_pantry_origin(parts, start=3, data=data)
     try:
-        item_id = int(parts[2])
+        item_id = _parse_id(parts[2])
     except ValueError as exc:
         raise CommandError(f"bad item id {parts[2]!r}") from exc
     return CallbackAction(verb=verb, item_id=item_id, back_to=back_to, sort_by=sort_by, page=page)
@@ -460,7 +413,7 @@ def parse_item_callback(data: str) -> ItemAction:
         try:
             back_to, sort_by, page = _parse_pantry_origin(parts, start=4, data=data)
             return ItemAction(
-                kind="nudge", item_id=int(parts[2]), nudge_code=parts[3],
+                kind="nudge", item_id=_parse_id(parts[2]), nudge_code=parts[3],
                 back_to=back_to, sort_by=sort_by, page=page,
             )
         except ValueError as exc:
@@ -471,7 +424,7 @@ def parse_item_callback(data: str) -> ItemAction:
         try:
             back_to, sort_by, page = _parse_pantry_origin(parts, start=3, data=data)
             return ItemAction(
-                kind=cast(ItemKind, kind), item_id=int(parts[2]),
+                kind=cast(ItemKind, kind), item_id=_parse_id(parts[2]),
                 back_to=back_to, sort_by=sort_by, page=page,
             )
         except ValueError as exc:
@@ -596,4 +549,7 @@ def parse_correct_reply_marker(text: str | None) -> int | None:
     if not text:
         return None
     match = _CORRECT_REPLY_MARKER.search(text)
-    return int(match.group(1)) if match else None
+    try:
+        return _parse_id(match.group(1)) if match else None
+    except ValueError:
+        return None

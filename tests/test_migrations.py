@@ -126,14 +126,58 @@ def test_store_batch_upgrade_preserves_existing_receipt_and_downgrades(
         assert con.execute("SELECT photo_file_id, purchase_date, store_name FROM receipt").fetchone() == (
             "old-receipt", "2026-09-22", None)
         assert con.execute("SELECT count(*) FROM pantrybatch").fetchone() == (0,)
-        assert "AUTOINCREMENT" in con.execute(
-            "SELECT sql FROM sqlite_master WHERE name='pantrybatch'").fetchone()[0]
+        for table in ("pantrybatch", "receipt"):
+            assert "AUTOINCREMENT" in con.execute(
+                "SELECT sql FROM sqlite_master WHERE name=?", (table,)
+            ).fetchone()[0]
     command.downgrade(migration_config, "0021_group_binding")
     with sqlite3.connect(migration_db) as con:
         assert con.execute("SELECT photo_file_id, purchase_date FROM receipt").fetchone() == (
             "old-receipt", "2026-09-22")
         assert "store_name" not in {row[1] for row in con.execute("PRAGMA table_info('receipt')")}
     command.upgrade(migration_config, "head")
+
+
+def test_receipt_upgrade_keeps_lot_links_and_skips_undone_ids(migration_db, migration_config):
+    command.upgrade(migration_config, "94083f6eac9f")
+    insert = """INSERT INTO receipt
+        (household_id, photo_file_id, purchase_date, purchase_date_source, scanned_at)
+        VALUES (1, ?, '2026-12-12', 'receipt', '2026-12-12 12:00:00')"""
+    with sqlite3.connect(migration_db) as db:
+        db.execute("INSERT INTO household (id, created_at) VALUES (1, '2026-12-12')")
+        kept = db.execute(insert, ("kept",)).lastrowid
+        undone = db.execute(insert, ("undone",)).lastrowid
+        assert kept is not None and undone is not None
+        db.executemany("""INSERT INTO pantryitem
+            (household_id, raw_name, normalized_name, qty, purchased_on, shelf_life_days,
+             shelf_life_source, ingest_shelf_life_source, expires_on, status, storage,
+             created_via, source_receipt_id, created_at)
+            VALUES (1, 'Milk', 'milk', 1, '2026-12-12', 1, 'llm', 'llm', '2026-12-13', ?,
+                    'default', 'receipt', ?, '2026-12-12')""", [("active", kept), ("removed", None)])
+        db.execute("DELETE FROM receipt WHERE id = ?", (undone,))
+
+    command.upgrade(migration_config, "head")
+    with sqlite3.connect(migration_db) as db:
+        assert not db.execute("PRAGMA foreign_key_check").fetchall()
+        new = db.execute(insert, ("new",)).lastrowid
+        assert new is not None and new > undone
+        db.execute("DELETE FROM receipt WHERE photo_file_id = 'new'")
+        later = db.execute(insert, ("later",)).lastrowid
+        assert later is not None and later > new
+        db.execute("DELETE FROM receipt WHERE id = ?", (later,))
+    command.downgrade(migration_config, "94083f6eac9f")
+    with sqlite3.connect(migration_db) as db:
+        assert not db.execute("PRAGMA foreign_key_check").fetchall()
+        assert db.execute(
+            "SELECT photo_file_id FROM pantryitem JOIN receipt ON receipt.id = source_receipt_id"
+        ).fetchall() == [("kept",)]
+        rolled_back = db.execute(insert, ("rolled-back",)).lastrowid
+        assert rolled_back is not None and rolled_back > later
+        db.execute("DELETE FROM receipt WHERE id = ?", (rolled_back,))
+    command.upgrade(migration_config, "head")
+    with sqlite3.connect(migration_db) as db:
+        restored = db.execute(insert, ("restored",)).lastrowid
+        assert restored is not None and restored > rolled_back
 
 
 def test_preference_migration_preserves_undated_history_and_reverses(migration_db, migration_config):

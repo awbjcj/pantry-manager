@@ -14,6 +14,7 @@ from app.callback_dispatch import answer, edit_or_resend
 from app.commands import CommandError, parse_batch_callback
 from app.i18n import t
 from app.messaging.adapters.legacy import action_entry
+from app.messaging.identity_service import AuthorizationStamp, stamped_user
 from app.pantry_service import PantrySort
 from app.renderer import CallbackButton
 
@@ -30,8 +31,10 @@ async def handle_batch_callback(cb, *, session_factory, now_provider, translatio
         if user is None:
             await answer(cb, "not authorized")
             return
-        # Answer before any database mutation or view work.
+        stamp = AuthorizationStamp.from_user(user)
         await answer(cb)
+        if stamped_user(session, stamp) is None:
+            return
         now = now_provider(user.tz)
         notice = ""
         try:
@@ -73,6 +76,8 @@ async def handle_batch_callback(cb, *, session_factory, now_provider, translatio
                 view = await views.prepare_pantry_batch(
                     session, batch, user=user, now=now, translation_llm=translation_llm,
                 )
+                if stamped_user(session, stamp) is None:
+                    return
             else:
                 view = views.pantry_batch(session, batch, lang=user.lang)
             text, keyboard = view.text, view.rows

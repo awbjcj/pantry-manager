@@ -2,14 +2,14 @@ from __future__ import annotations
 
 import logging
 from collections.abc import Callable
-from datetime import UTC, date, datetime, timedelta
+from datetime import UTC, datetime, timedelta
 
 from sqlmodel import Session
 
 from app import handler_support, views
 from app.application.context import keyboard as to_keyboard
 from app.billing.meter import admit, commit
-from app.cache import get_cached
+from app.cache import get_cached, put_cached
 from app.client_set import PerUserClients
 from app.commands import (
     CommandError,
@@ -99,7 +99,8 @@ async def handle_list(
             today=today,
             translation_llm=translation_llm,
         )
-        await msg.reply(view.text)
+        if ctx.is_current():
+            await msg.reply(view.text)
 
 
 @message_entry
@@ -127,30 +128,49 @@ async def handle_pantry(
             session, user=user, args=parts[1].split() if len(parts) == 2 else [],
             today=today, now=now_provider(user.tz), translation_llm=translation_llm,
         )
-        await msg.reply(view.text, actions=to_keyboard(view.rows))
+        if ctx.is_current():
+            await msg.reply(view.text, actions=to_keyboard(view.rows))
+
+
+def _admit_edit(ctx: handler_support.RequestContext, now: datetime) -> str | None:
+    provider = ctx.user.llm_provider
+    decision = admit(
+        ctx.session, household_id=ctx.authorization.household_id,
+        op="edit", provider=provider, now=now,
+    )
+    # Admission can create a usage row. Never hold the writer while parsing.
+    ctx.session.commit()
+    return provider if decision.allowed else None
 
 
 async def _run_add_flow(
     msg,
     *,
-    session,
-    user,
-    today,
+    ctx: handler_support.RequestContext,
+    now: datetime,
+    provider: str,
     raw_text: str,
     clients: PerUserClients,
     progress,
 ) -> None:
+    if not ctx.is_current() or ctx.user.llm_provider != provider:
+        await clear_progress(progress)
+        return
+    session, user, today = ctx.session, ctx.user, _require_today(ctx.today)
+    household_id = ctx.authorization.household_id
+    cost = None
     try:
         selected_text_llm = clients.text(user)
         selected_search = clients.search(user)
-        proposals, _ = await propose_add(
+        proposals, cost = await propose_add(
             session,
             llm=selected_text_llm,
-            household_id=user.household_id,
+            household_id=household_id,
             user_text=raw_text,
             today=today,
             tz=user.tz,
             search=selected_search,
+            is_current=ctx.is_current,
         )
     except LLMProviderNotConfigured:
         await finish_progress(
@@ -160,6 +180,7 @@ async def _run_add_flow(
         )
         return
     except Exception as exc:  # noqa: BLE001 - /add must never crash the bot
+        session.rollback()
         log.warning(
             "add_propose_failed",
             extra={
@@ -171,7 +192,13 @@ async def _run_add_flow(
             progress, msg, "couldn't parse that add - try simpler wording"
         )
         return
+    finally:
+        commit(session, household_id=household_id, op="edit", provider=provider,
+               cost_micros=cost, now=now)
     if not proposals:
+        if not ctx.is_current():
+            await clear_progress(progress)
+            return
         await finish_progress(
             progress, msg, "usage: /add <free text - name, category, expiry>"
         )
@@ -179,12 +206,21 @@ async def _run_add_flow(
 
     await clear_progress(progress)
     for proposal in proposals:
+        if not ctx.is_current():
+            return
+        payload = proposal.payload
+        if payload.shelf_life_source == "websearch":
+            # Persist with the pending action, after all provider calls.
+            put_cached(
+                session, household_id, normalize(payload.name), days=payload.shelf_life_days,
+                category=payload.category, confidence=0.9, commit=False,
+            )
         pending = create_pending(
             session,
-            household_id=user.household_id,
+            household_id=household_id,
             action_type="add",
             item_id=None,
-            proposed_json=add_payload_to_json(proposal.payload),
+            proposed_json=add_payload_to_json(payload),
             snapshot_json=None,
             cost_micros_usd=proposal.cost_share,
             chat_id=msg.conversation_key,
@@ -192,7 +228,7 @@ async def _run_add_flow(
         )
         assert pending.id is not None
         text = render_add_diff(
-            pending_id=pending.id, payload=proposal.payload, lang=user.lang
+            pending_id=pending.id, payload=payload, lang=user.lang
         )
         keyboard = to_keyboard(
             build_apply_cancel_keyboard(pending_id=pending.id, lang=user.lang)
@@ -233,15 +269,9 @@ async def handle_add(
             await msg.reply("usage: /add <free text - name, category, expiry>")
             return
         now = now_provider(user.tz)
-        decision = admit(
-            session,
-            household_id=user.household_id,
-            op="edit",
-            provider=user.llm_provider,
-            now=now,
-        )
         raw_text = parts[1].strip()
-        if not decision.allowed:
+        provider = _admit_edit(ctx, now)
+        if provider is None:
             replies = []
             for basic_item in parse_basic_add(raw_text):
                 normalized = normalize(basic_item.name)
@@ -279,21 +309,8 @@ async def handle_add(
             return
         progress = await start_progress(msg, t("progress.parsing_add", user.lang))
         await _run_add_flow(
-            msg,
-            session=session,
-            user=user,
-            today=today,
-            raw_text=raw_text,
-            clients=clients,
-            progress=progress,
-        )
-        commit(
-            session,
-            household_id=user.household_id,
-            op="edit",
-            provider=user.llm_provider,
-            cost_micros=None,
-            now=now,
+            msg, ctx=ctx, now=now, provider=provider, raw_text=raw_text,
+            clients=clients, progress=progress,
         )
 
 
@@ -458,15 +475,29 @@ async def handle_snooze(
 async def _propose_and_send_correction(
     msg,
     *,
-    session: Session,
-    user: User,
+    ctx: handler_support.RequestContext,
+    now: datetime,
     item: PantryItem,
     user_text: str,
-    today: date,
     clients: PerUserClients,
+    progress=None,
 ) -> None:
+    session, user, today = ctx.session, ctx.user, _require_today(ctx.today)
     assert item.id is not None
     item_id = item.id
+    household_id = ctx.authorization.household_id
+    provider = _admit_edit(ctx, now)
+    if provider is None:
+        await finish_progress(progress, msg, t("quota.degraded.correction", user.lang))
+        return
+    await clear_progress(progress)
+    if not ctx.is_current() or user.llm_provider != provider:
+        return
+    if item.household_id != household_id or item.status != "active":
+        await msg.reply(t("pantry.no_item", user.lang, id=item_id))
+        return
+    snapshot = item_snapshot_to_json(item)
+    cost = None
     try:
         selected_text_llm = clients.text(user)
         payload, cost = await propose_correct(
@@ -482,11 +513,9 @@ async def _propose_and_send_correction(
             f"LLM provider {user.llm_provider!r} is not configured. Use /llm."
         )
         return
-    except NullDiff:
-        await msg.reply(t("correct.no_changes", user.lang))
-        return
     except ProposeCorrectError as exc:
-        await msg.reply(str(exc))
+        cost = exc.cost
+        await msg.reply(t("correct.no_changes", user.lang) if isinstance(exc, NullDiff) else str(exc))
         return
     except Exception as exc:  # noqa: BLE001 - /correct must never crash the bot
         log.warning(
@@ -499,14 +528,19 @@ async def _propose_and_send_correction(
         )
         await msg.reply(t("correct.parse_failed", user.lang))
         return
+    finally:
+        commit(session, household_id=household_id, op="edit", provider=provider,
+               cost_micros=cost, now=now)
 
+    if not ctx.is_current():
+        return
     pending = create_pending(
         session,
         household_id=user.household_id,
         action_type="correct",
         item_id=item_id,
         proposed_json=correct_payload_to_json(payload),
-        snapshot_json=item_snapshot_to_json(item),
+        snapshot_json=snapshot,
         cost_micros_usd=cost,
         chat_id=msg.conversation_key,
         now=datetime.now(UTC),
@@ -552,7 +586,7 @@ async def handle_correct(
     ) as ctx:
         if ctx is None:
             return
-        session, user, today = ctx.session, ctx.user, _require_today(ctx.today)
+        session, user = ctx.session, ctx.user
         parts = (msg.text or "").split(maxsplit=2)
         if len(parts) < 3 or not parts[2].strip():
             await msg.reply("usage: /correct <item_id> <free text>")
@@ -569,35 +603,9 @@ async def handle_correct(
         if item.status != "active":
             await msg.reply(t("correct.inactive", user.lang, id=item_id, status=t(f"item_status.{item.status}", user.lang)))
             return
-        now = now_provider(user.tz)
-        decision = admit(
-            session,
-            household_id=user.household_id,
-            op="edit",
-            provider=user.llm_provider,
-            now=now,
-        )
-        if not decision.allowed:
-            await msg.reply(
-                t("quota.degraded.correction", user.lang)
-            )
-            return
         await _propose_and_send_correction(
-            msg,
-            session=session,
-            user=user,
-            item=item,
-            user_text=parts[2].strip(),
-            today=today,
-            clients=clients,
-        )
-        commit(
-            session,
-            household_id=user.household_id,
-            op="edit",
-            provider=user.llm_provider,
-            cost_micros=None,
-            now=now,
+            msg, ctx=ctx, now=now_provider(user.tz), item=item,
+            user_text=parts[2].strip(), clients=clients,
         )
 
 
@@ -623,7 +631,7 @@ async def handle_correct_reply(
     ) as ctx:
         if ctx is None:
             return
-        session, user, today = ctx.session, ctx.user, _require_today(ctx.today)
+        session, user = ctx.session, ctx.user
         item = session.get(PantryItem, item_id)
         if item is None or item.household_id != user.household_id:
             await msg.reply(t("pantry.no_item", user.lang, id=item_id))
@@ -635,35 +643,9 @@ async def handle_correct_reply(
         if not user_text:
             await msg.reply(t("correct.reply_required", user.lang))
             return
-        now = now_provider(user.tz)
-        decision = admit(
-            session,
-            household_id=user.household_id,
-            op="edit",
-            provider=user.llm_provider,
-            now=now,
-        )
-        if not decision.allowed:
-            await msg.reply(
-                t("quota.degraded.correction", user.lang)
-            )
-            return
         await _propose_and_send_correction(
-            msg,
-            session=session,
-            user=user,
-            item=item,
-            user_text=user_text,
-            today=today,
-            clients=clients,
-        )
-        commit(
-            session,
-            household_id=user.household_id,
-            op="edit",
-            provider=user.llm_provider,
-            cost_micros=None,
-            now=now,
+            msg, ctx=ctx, now=now_provider(user.tz), item=item,
+            user_text=user_text, clients=clients,
         )
 
 

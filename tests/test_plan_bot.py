@@ -14,7 +14,7 @@ from app.cook.models import (
     RecipeIngredient,
     SourcedRecipe,
 )
-from app.models import MealPlan, PantryItem, QuotaUsage, User
+from app.models import MealPlan, MealPlanEntry, PantryItem, QuotaUsage, User
 from app.week_composer import DaySpec
 
 
@@ -371,6 +371,85 @@ def _pages3(prefix="p"):
         [_sourced(f"{prefix}1", ingredients=["chicken"], external_id=f"{prefix}1")],
         [_sourced(f"{prefix}2", ingredients=["rice"], external_id=f"{prefix}2")],
     ]
+
+
+def _change_membership(session_factory):
+    with session_factory() as db:
+        user = db.get(User, 1)
+        assert user is not None
+        user.membership_generation += 1
+        db.commit()
+
+
+@pytest.mark.parametrize("operation", ["replace", "swap"])
+async def test_membership_change_during_search_preserves_plan_and_charges_only_spend(
+    session_factory, monkeypatch, operation,
+):
+    monkeypatch.setattr(handler_support, "ALLOWED_TELEGRAM_USER_ID", 1)
+    plan_id = await _build_plan_for_callbacks(session_factory, days_specs=_specs3(), pages=_pages3())
+
+    class ChangingSource(FakeRecipeSource):
+        async def search(self, criteria, *, remaining_cost_micros=None):
+            _change_membership(session_factory)
+            return await super().search(criteria, remaining_cost_micros=remaining_cost_micros)
+
+    source = ChangingSource(_pages3("new"))
+    if operation == "replace":
+        msg = _msg("/plan 3")
+        await bot_mod.handle_plan(
+            msg, session_factory=session_factory, now_provider=_NOW,
+            composer=FakeComposerSelector(specs=_specs3()), recipe_sources=[source],
+        )
+        msg.answer.return_value.edit_text.assert_not_awaited()
+    else:
+        cb = _Cb(f"plan:swap:{plan_id}:0")
+        await bot_mod.handle_plan_callback(
+            cb, session_factory=session_factory, now_provider=_NOW, recipe_sources=[source],
+        )
+        cb.message.edit_text.assert_not_awaited()
+    assert len(source.calls) == 1
+    with session_factory() as db:
+        plan = db.exec(select(MealPlan)).one()
+        assert plan.id == plan_id and plan.status == "active"
+        assert all(e.search_offset == 0 and "new0" not in e.recipe_json
+                   for e in db.exec(select(MealPlanEntry)))
+        usage = db.exec(select(QuotaUsage)).one()
+        assert usage.plan_used == 1 and usage.cost_micros_used == 400
+
+
+@pytest.mark.parametrize("operation", ["current", "replace", "swap"])
+async def test_membership_change_while_rendering_suppresses_plan_reply(
+    session_factory, monkeypatch, operation,
+):
+    monkeypatch.setattr(handler_support, "ALLOWED_TELEGRAM_USER_ID", 1)
+    plan_id = await _build_plan_for_callbacks(session_factory, days_specs=_specs3(), pages=_pages3())
+    render = plan_handlers.views.plan
+
+    async def changing_render(*args, **kwargs):
+        view = await render(*args, **kwargs)
+        _change_membership(session_factory)
+        return view
+
+    monkeypatch.setattr(plan_handlers.views, "plan", changing_render)
+    if operation == "current":
+        msg = _msg("/plan")
+        await bot_mod.handle_plan_current(msg, session_factory=session_factory)
+        msg.answer.assert_not_awaited()
+    elif operation == "replace":
+        msg = _msg("/plan 3")
+        await bot_mod.handle_plan(
+            msg, session_factory=session_factory, now_provider=_NOW,
+            composer=FakeComposerSelector(specs=_specs3()),
+            recipe_sources=[FakeRecipeSource(_pages3("new"))],
+        )
+        msg.answer.return_value.edit_text.assert_not_awaited()
+    else:
+        cb = _Cb(f"plan:swap:{plan_id}:0")
+        await bot_mod.handle_plan_callback(
+            cb, session_factory=session_factory, now_provider=_NOW,
+            recipe_sources=[FakeRecipeSource(_pages3("new"))],
+        )
+        cb.message.edit_text.assert_not_awaited()
 
 
 async def test_plan_uses_the_admitted_provider_price_after_a_settings_change(

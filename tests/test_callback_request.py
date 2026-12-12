@@ -6,6 +6,9 @@ from app.commands import (
     HelpCallbackRequest,
     ItemCallbackRequest,
     parse_callback_request,
+    parse_correct_reply_marker,
+    parse_item_id_arg,
+    parse_member_id,
 )
 
 
@@ -45,7 +48,25 @@ def test_item_and_help_callbacks_are_part_of_the_top_level_contract():
     assert help_request.topic == "pantry"
 
 
-@pytest.mark.parametrize("data", ["", "wat", "item:nope:1", "plan:nope:1"])
+@pytest.mark.parametrize(
+    "data",
+    [
+        "", "wat", "item:nope:1", "plan:nope:1",
+        "plan:shop:1:extra", "plan:cancel:1:extra", "plan:swap:1:-1",
+        f"item:open:{2**63}", f"act:ate:{2**63}", f"cooksave:{2**63}",
+        f"cooked:tog:1:{2**63}", f"undo:receipt:{2**63}", f"apply:{2**63}",
+    ],
+)
 def test_top_level_callback_parser_rejects_unknown_data(data):
     with pytest.raises(CommandError):
         parse_callback_request(data)
+
+
+def test_command_ids_fit_sqlite_integer_columns():
+    maximum = 2**63 - 1
+    assert parse_member_id([str(maximum)]) == parse_item_id_arg(f"#{maximum}") == maximum
+    with pytest.raises(CommandError):
+        parse_member_id([str(maximum + 1)])
+    with pytest.raises(CommandError):
+        parse_item_id_arg(f"#{maximum + 1}")
+    assert parse_correct_reply_marker(f"[correct:#{maximum + 1}]") is None

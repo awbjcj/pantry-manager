@@ -2,25 +2,29 @@ from datetime import UTC, datetime, timedelta
 from unittest.mock import AsyncMock, MagicMock
 
 import pytest
-from sqlmodel import Session, SQLModel, create_engine, select
+from sqlmodel import Session, select
 
 from app.billing.entitlement import apply_subscription, apply_topup, effective_tier
 from app.billing.ledger import find_event, record_payment
 from app.billing.plans import SKUS
 from app.models import Household, PaymentEvent, QuotaUsage, Subscription, User
 from app.operator import auth
-from app.operator.bot import handle_grant, handle_reconcile, handle_refund, handle_tier
+from app.operator.bot import (
+    handle_grant,
+    handle_reconcile,
+    handle_refund,
+    handle_tier,
+    handle_whois,
+)
 from tests.fakes import FakePaymentProvider
 
 NOW = datetime(2026, 7, 28, 12, tzinfo=UTC)
 
 
 @pytest.fixture
-def factory(monkeypatch):
+def factory(monkeypatch, memory_engine):
     monkeypatch.setattr(auth, "OPERATOR_IDS", frozenset({7}))
-    engine = create_engine("sqlite:///:memory:")
-    SQLModel.metadata.create_all(engine)
-    with Session(engine) as db:
+    with Session(memory_engine) as db:
         household = Household(created_at=NOW)
         db.add(household)
         db.commit()
@@ -32,7 +36,7 @@ def factory(monkeypatch):
             User(telegram_id=7, chat_id=7, household_id=household.id, created_at=NOW)
         )
         db.commit()
-    return lambda: Session(engine)
+    return lambda: Session(memory_engine)
 
 
 def _message(text: str, sender: int = 7):
@@ -43,17 +47,24 @@ def _message(text: str, sender: int = 7):
     return msg
 
 
-@pytest.mark.asyncio
-async def test_grant_rejects_negative_quota(factory):
-    msg = _message("/grant 1 -1 10")
-    await handle_grant(msg, session_factory=factory, now_provider=lambda _tz: NOW)
+@pytest.mark.parametrize("handler,command", [
+    (handle_whois, "/whois 42"), (handle_tier, "/tier 42 unlimited"),
+])
+async def test_former_member_cannot_identify_an_operator_target(factory, handler, command):
     with factory() as db:
-        assert db.exec(select(PaymentEvent)).all() == []
+        db.get(User, 42).membership_active = False
+        db.commit()
+    msg = _message(command)
+    await handler(msg, session_factory=factory, now_provider=lambda _tz: NOW)
+    msg.answer.assert_awaited_once_with("no current household for user 42")
+    with factory() as db:
+        assert db.get(Subscription, 1) is None
+        assert not db.exec(select(PaymentEvent)).all()
 
 
-@pytest.mark.asyncio
-async def test_grant_rejects_an_unknown_household(factory):
-    msg = _message("/grant 999 1 1")
+@pytest.mark.parametrize("command", ["/grant 1 -1 10", "/grant 999 1 1"])
+async def test_grant_rejects_negative_quota_or_unknown_household(factory, command):
+    msg = _message(command)
     await handle_grant(msg, session_factory=factory, now_provider=lambda _tz: NOW)
     with factory() as db:
         assert db.exec(select(PaymentEvent)).all() == []

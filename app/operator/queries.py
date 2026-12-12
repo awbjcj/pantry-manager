@@ -33,7 +33,7 @@ def describe_household(
     session: Session, *, telegram_id: int, now: datetime
 ) -> HouseholdReport | None:
     user = telegram_user(session, telegram_id)
-    if user is None:
+    if user is None or not user.membership_active:
         return None
     sub = get_or_create_subscription(session, household_id=user.household_id, now=now)
     roll_period_if_due(session, sub=sub, now=now)

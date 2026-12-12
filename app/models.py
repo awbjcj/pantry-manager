@@ -63,6 +63,8 @@ class GroupBinding(SQLModel, table=True):
 class Receipt(SQLModel, table=True):
     __table_args__ = (
         UniqueConstraint("household_id", "photo_file_id", name="uq_receipt_household_photo"),
+        # Undo buttons and pending refinements can outlive a deleted receipt.
+        {"sqlite_autoincrement": True},
     )
 
     id: int | None = Field(default=None, primary_key=True)

@@ -12,6 +12,7 @@ from app.correction_service import (
     apply_add,
     apply_correct,
     correct_payload_from_json,
+    item_snapshot_to_json,
 )
 from app.i18n import t
 from app.models import PantryItem
@@ -88,30 +89,35 @@ async def _handle_pending_callback(
     if pending.action_type == "correct":
         payload = correct_payload_from_json(pending.proposed_json)
         assert pending.item_id is not None
-        item = session.get(PantryItem, pending.item_id)
-        if item is None:
-            if not await _transition_or_report(
-                cb, session=session, pending=pending, transition=mark_cancelled, lang=lang
-            ):
-                return
+        # Claim the action before fetching the current lot. Both the check and
+        # the correction then run under the same SQLite write transaction.
+        if not await _transition_or_report(
+            cb, session=session, pending=pending, transition=mark_applied, lang=lang
+        ):
+            return
+        item = session.get(PantryItem, pending.item_id, populate_existing=True)
+        if item is None or item.household_id != household_id:
+            pending.status = "cancelled"
             session.commit()
             await edit_or_resend(cb, t("pending.item_gone_body", lang))
             await cb.ack(t("toast.item_gone", lang))
             return
         if item.status != "active":
-            if not await _transition_or_report(
-                cb, session=session, pending=pending, transition=mark_cancelled, lang=lang
-            ):
-                return
+            pending.status = "cancelled"
             session.commit()
             await edit_or_resend(cb, t("pending.item_inactive_body", lang))
             await cb.ack(t("toast.item_inactive", lang))
             return
-        assert item.id is not None
-        if not await _transition_or_report(
-            cb, session=session, pending=pending, transition=mark_applied, lang=lang
+        if (
+            pending.original_snapshot_json is not None
+            and pending.original_snapshot_json != item_snapshot_to_json(item)
         ):
+            pending.status = "stale"
+            session.commit()
+            await edit_or_resend(cb, render_terminal_state("stale", lang=lang))
+            await cb.ack(t("toast.already_status", lang, status="stale"))
             return
+        assert item.id is not None
         expire_for_item(
             session,
             household_id=household_id,

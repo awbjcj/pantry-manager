@@ -189,18 +189,14 @@ async def test_native_photo_reuses_ingestion_without_telegram_object(
         assert llm.calls == [b"image"]
 
 
-@pytest.mark.asyncio
-@pytest.mark.parametrize("stale_legacy_selection", [False, True])
-async def test_digest_is_once_per_local_day_and_selected_destination(
-    state, stale_legacy_selection
-):
+def _due_digest(state, *, stale_legacy_selection=False, lang="en"):
     import_legacy(state)
     verify_legacy(state, SimpleNamespace(id=123))
     user_id = member(state).id
     with state.session_factory() as session:
         user = session.get(User, user_id)
         assert user is not None
-        user.tz, user.digest_hour = "UTC", 8
+        user.tz, user.digest_hour, user.lang = "UTC", 8, lang
         user.telegram_id, user.chat_id = 42, 42
         session.add(user)
         destination = observe_destination(
@@ -234,6 +230,15 @@ async def test_digest_is_once_per_local_day_and_selected_destination(
             )
         )
         session.commit()
+    return user_id
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("stale_legacy_selection", [False, True])
+async def test_digest_is_once_per_local_day_and_selected_destination(
+    state, stale_legacy_selection
+):
+    user_id = _due_digest(state, stale_legacy_selection=stale_legacy_selection)
     import_legacy(state)
     bot = SimpleNamespace(send_message=AsyncMock())
     assert not await send_digest_once(
@@ -249,6 +254,56 @@ async def test_digest_is_once_per_local_day_and_selected_destination(
         assert len(session.exec(select(DigestRun)).all()) == 1
         rows = session.exec(select(MessagingOutbox)).all()
         assert len(rows) == 1 and rows[0].connection_id == "s"
+
+
+@pytest.mark.parametrize("change", ["rejoined", "opted_out", "postponed"])
+async def test_digest_rechecks_recipient_after_translation(state, change):
+    user_id = _due_digest(state, lang="fr")
+    changed = False
+
+    async def translate(*, texts, lang):
+        nonlocal changed
+        with state.session_factory() as session:
+            user = session.get(User, user_id)
+            if change == "rejoined":
+                user.membership_generation += 1
+            elif change == "opted_out":
+                session.exec(select(NotificationDestination)).one().opted_in = False
+            else:
+                user.digest_hour = 23
+            session.commit()
+            changed = True
+        return ["Pomme"], 0
+
+    state.clients = PerUserClients.for_tests(translation=SimpleNamespace(translate=translate))
+    await state.prepare_digests()
+    with state.session_factory() as session:
+        assert changed
+        assert session.exec(select(MessagingOutbox)).all() == []
+        assert session.exec(select(DigestRun)).all() == []
+        assert session.get(User, user_id).last_digest_date is None
+
+
+@pytest.mark.asyncio
+async def test_digest_opt_out_during_adapter_setup_stops_delivery(state, monkeypatch):
+    user_id = _due_digest(state)
+    await state.prepare_digests()
+    with state.session_factory() as session:
+        key = session.exec(select(MessagingOutbox)).one().id
+    deliver = AsyncMock(return_value=SimpleNamespace(reason="unexpected delivery"))
+
+    async def setup(connection, *, destination):
+        with state.session_factory() as session:
+            session.get(NotificationDestination, destination.id).opted_in = False
+            session.commit()
+        return SimpleNamespace(deliver=deliver)
+
+    monkeypatch.setattr(state, "adapter", setup)
+    await state.send_one(key)
+    deliver.assert_not_awaited()
+    with state.session_factory() as session:
+        assert session.get(MessagingOutbox, key).error_code == "opted_out"
+        assert session.get(DigestRun, (user_id, NOW.date())).status == "suppressed"
 
 
 @pytest.mark.asyncio

@@ -27,7 +27,7 @@ PROVIDERS = [
     ("anthropic", "claude-sonnet-5-5", "api.anthropic.com"),
     ("openai", "gpt-6.1-terra", "api.openai.com"),
     ("openai", "gpt-6.2-sol", "api.openai.com"),
-    ("openai", "gpt-6.2-astra", "api.openai.com"),
+    ("openai", "gpt-6.3-astra", "api.openai.com"),
     ("openai", "gpt-6-luna", "api.openai.com"),
     ("gemini", "gemini-4-hydrogen", "generativelanguage.googleapis.com"),
     ("deepseek", "deepseek-v4-pro", "api.deepseek.com"),

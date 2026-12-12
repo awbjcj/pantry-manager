@@ -11,6 +11,7 @@ from apscheduler.schedulers.asyncio import AsyncIOScheduler
 from sqlmodel import Session, col, select
 
 from app import views
+from app.messaging.identity_service import AuthorizationStamp, stamped_user
 from app.models import MessagingConnection, NotificationDestination, PantryItem, User
 from app.pantry_service import list_digest_due
 from app.pending_service import sweep_expired
@@ -40,6 +41,24 @@ def build_digest_payload(
     return DigestPayload(user=user, items=rows)
 
 
+def _legacy_digest_due(session: Session, user: User, today: date) -> bool:
+    if user.chat_id is None or (user.last_digest_date and user.last_digest_date >= today):
+        return False
+    connection = session.get(MessagingConnection, "legacy-telegram", populate_existing=True)
+    if connection is not None and not connection.enabled:
+        return False
+    destinations = session.exec(
+        select(NotificationDestination)
+        .where(NotificationDestination.user_id == user.id)
+        .execution_options(populate_existing=True)
+    ).all()
+    return not destinations or any(
+        d.opted_in and d.connection_id == "legacy-telegram"
+        and d.external_conversation_id == str(user.chat_id)
+        for d in destinations
+    )
+
+
 async def send_digest_once(
     *,
     user_id: int,
@@ -56,13 +75,9 @@ async def send_digest_once(
         if user.banned or not user.membership_active or user.chat_id is None:
             log.info("digest_skip_banned_user", extra={"user_id": user_id})
             return False
-        destinations = session.exec(select(NotificationDestination).where(NotificationDestination.user_id == user.id)).all()
-        if destinations and not any(d.opted_in and d.connection_id == "legacy-telegram" for d in destinations):
-            return False
-        connection = session.get(MessagingConnection, "legacy-telegram")
-        if connection is not None and not connection.enabled:
-            return False
         today = today_provider(user.tz)
+        if not _legacy_digest_due(session, user, today):
+            return False
         payload = build_digest_payload(session, user_id=user_id, today=today)
         if payload is None:
             log.info("digest_silent_day", extra={"user_id": user_id, "today": str(today)})
@@ -70,6 +85,8 @@ async def send_digest_once(
             session.add(user)
             session.commit()
             return False
+        stamp = AuthorizationStamp.from_user(user)
+        chat_id = user.chat_id
         rendered = await views.digest(
             session,
             payload.items,
@@ -77,6 +94,13 @@ async def send_digest_once(
             today=today,
             translation_llm=translation_llm,
         )
+        # Translation may have waited on a provider and expired the ORM objects.
+        user = stamped_user(session, stamp)
+        if (
+            user is None or user.chat_id != chat_id or today_provider(user.tz) != today
+            or not _legacy_digest_due(session, user, today)
+        ):
+            return False
         keyboard = build_digest_keyboard(
             rendered.rendered_items,
             has_more=rendered.has_more,
@@ -85,7 +109,7 @@ async def send_digest_once(
             names=rendered.names,
         )
         await bot.send_message(
-            chat_id=payload.user.chat_id,
+            chat_id=chat_id,
             text=rendered.text,
             reply_markup=to_aiogram_keyboard(keyboard),
         )
@@ -93,9 +117,10 @@ async def send_digest_once(
             "digest_sent",
             extra={"user_id": user_id, "items": rendered.rendered_count},
         )
-        user.last_digest_date = today
-        session.add(user)
-        session.commit()
+        user = stamped_user(session, stamp)
+        if user is not None and (user.last_digest_date is None or user.last_digest_date < today):
+            user.last_digest_date = today
+            session.commit()
         return True
 
 
@@ -109,49 +134,33 @@ async def send_digest_with_retry(
     translation_llm=None,
     on_final_failure: Callable[[int, Exception], Awaitable[None]] | None = None,
 ) -> None:
-    try:
-        await send_digest_once(
-            user_id=user_id,
-            bot=bot,
-            session_factory=session_factory,
-            today_provider=today_provider,
-            translation_llm=translation_llm,
-        )
-        return
-    except Exception as exc:  # noqa: BLE001 - digest send retries, must not crash the scheduler
-        log.warning(
-            "digest_send_failed",
-            extra={
-                "user_id": user_id,
-                "error_class": type(exc).__name__,
-                "attempt": 1,
-                "will_retry": True,
-            },
-        )
-    await asyncio.sleep(retry_sleep_seconds)
-    try:
-        await send_digest_once(
-            user_id=user_id,
-            bot=bot,
-            session_factory=session_factory,
-            today_provider=today_provider,
-            translation_llm=translation_llm,
-        )
-    except Exception as exc:  # noqa: BLE001 - digest send retries, must not crash the scheduler
-        log.warning(
-            "digest_send_failed",
-            extra={
-                "user_id": user_id,
-                "error_class": type(exc).__name__,
-                "attempt": 2,
-                "will_retry": False,
-            },
-        )
-        if on_final_failure is not None:
-            try:
-                await on_final_failure(user_id, exc)
-            except Exception:  # noqa: BLE001 - the hook is best-effort
-                log.warning("digest_failure_hook_failed", extra={"user_id": user_id})
+    for attempt in (1, 2):
+        try:
+            await send_digest_once(
+                user_id=user_id,
+                bot=bot,
+                session_factory=session_factory,
+                today_provider=today_provider,
+                translation_llm=translation_llm,
+            )
+            return
+        except Exception as exc:  # noqa: BLE001 - isolate delivery failures from the scheduler
+            log.warning(
+                "digest_send_failed",
+                extra={
+                    "user_id": user_id,
+                    "error_class": type(exc).__name__,
+                    "attempt": attempt,
+                    "will_retry": attempt == 1,
+                },
+            )
+            if attempt == 1:
+                await asyncio.sleep(retry_sleep_seconds)
+            elif on_final_failure is not None:
+                try:
+                    await on_final_failure(user_id, exc)
+                except Exception:  # noqa: BLE001 - the hook is best-effort
+                    log.warning("digest_failure_hook_failed", extra={"user_id": user_id})
 
 
 async def catch_up_missed_digests(

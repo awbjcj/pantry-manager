@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+from collections.abc import Callable
 from typing import TYPE_CHECKING
 
 from pydantic import BaseModel, Field
@@ -47,9 +48,12 @@ async def update_profile_from_sentence(
     llm: ProfileUpdateLLMClient,
     household: Household,
     sentence: str,
-) -> tuple[FoodProfile, int | None]:
+    may_update: Callable[[], bool] | None = None,
+) -> tuple[FoodProfile | None, int | None]:
     current = profile_from_household(household)
     merged, cost = await llm.parse_profile_update(current=current, sentence=sentence)
+    if may_update is not None and not may_update():
+        return None, cost
     apply_profile_to_household(household, merged)
     session.add(household)
     session.commit()

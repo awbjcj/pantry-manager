@@ -104,7 +104,7 @@ async def handle_plan(
         profile = profile_from_household(household)
         now = now_provider(user.tz)
         # A commit can reload changed membership or provider settings mid-search.
-        household_id, provider = user.household_id, user.llm_provider
+        household_id, provider = ctx.authorization.household_id, user.llm_provider
         decision = admit(
             session,
             household_id=household_id,
@@ -122,6 +122,8 @@ async def handle_plan(
         # lock before waiting for the composer and recipe providers.
         session.commit()
         progress = await start_progress(msg, t("plan.progress", user.lang))
+        if not ctx.is_current():
+            return
         had_active = (
             session.exec(
                 select(MealPlan).where(
@@ -133,6 +135,8 @@ async def handle_plan(
         )
         if not decision.allowed:
             await msg.reply(t("quota.degraded.plan", user.lang))
+            if not ctx.is_current():
+                return
         entries = []
         try:
             plan, entries = await build_plan(
@@ -146,19 +150,22 @@ async def handle_plan(
                 chat_id=msg.conversation_key,
                 cost_ceiling_micros=plan_service_mod.PLAN_COST_CEILING_MICROS,
                 created_at=datetime.now(UTC),
+                may_update=ctx.is_current,
             )
         except NotEnoughItemsToPlan:
-            await finish_progress(progress, msg, t("plan.not_enough", user.lang))
+            if ctx.is_current():
+                await finish_progress(progress, msg, t("plan.not_enough", user.lang))
             return
         except Exception as exc:  # noqa: BLE001 - /plan must never crash the bot
             session.rollback()
             log.warning(
                 "plan_build_failed",
-                extra={"user_id": user.id, "error_class": type(exc).__name__},
+                extra={"user_id": ctx.authorization.user_id, "error_class": type(exc).__name__},
             )
-            await finish_progress(
-                progress, msg, "couldn't build a plan right now - try /plan again"
-            )
+            if ctx.is_current():
+                await finish_progress(
+                    progress, msg, "couldn't build a plan right now - try /plan again"
+                )
             return
         finally:
             commit(
@@ -170,6 +177,8 @@ async def handle_plan(
                 charge_action=decision.allowed and bool(entries),
                 now=now,
             )
+        if not ctx.is_current():
+            return
         if not entries:
             await finish_progress(progress, msg, t("plan.not_enough", user.lang))
             return
@@ -184,6 +193,8 @@ async def handle_plan(
         view = await views.plan(
             session, rows, user=user, translation_llm=translation_llm
         )
+        if not ctx.is_current():
+            return
         text = view.text
         if had_active:
             text = f"{text}\n{t('plan.superseded', user.lang)}"
@@ -196,6 +207,8 @@ async def handle_plan(
             )
         )
         sent = await finish_progress(progress, msg, text, keyboard)
+        if not ctx.is_current():
+            return
         plan.message_id = sent.message_key
         session.add(plan)
         session.commit()
@@ -236,7 +249,8 @@ async def handle_plan_current(
             lang=user.lang,
             translation_llm=translation_llm,
         )
-        await msg.reply(text, actions=keyboard)
+        if ctx.is_current():
+            await msg.reply(text, actions=keyboard)
 
 
 @message_entry

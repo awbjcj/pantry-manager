@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from datetime import date, datetime, timedelta
 from typing import Literal
@@ -8,7 +9,12 @@ from sqlalchemy.dialects.sqlite import insert
 from sqlmodel import Session, col, select
 
 from app.cache import get_cached, put_cached
-from app.frozen_shelf_life import resolve_frozen_days
+from app.frozen_shelf_life import (
+    StorageDecision,
+    cache_storage_days,
+    estimate_storage_days,
+    storage_cache_key,
+)
 from app.llm import LLMClient, ParsedItem
 from app.models import PantryItem, Receipt
 from app.normalization import normalize
@@ -90,27 +96,19 @@ async def ingest_photo(
     today: date,
     scanned_at: datetime,
     search: ShelfLifeSearchClient | None = None,
+    may_update: Callable[[], bool] | None = None,
 ) -> IngestSummary:
     existing = session.exec(
-        select(Receipt).where(
+        select(Receipt.id).where(
             Receipt.household_id == household_id,
             Receipt.photo_file_id == photo_file_id,
         )
     ).first()
     if existing is not None:
-        raise DuplicateReceipt(f"Receipt already logged (id={existing.id})")
+        raise DuplicateReceipt(f"Receipt already logged (id={existing})")
 
     llm_result = await llm.extract_items_from_image(image_bytes, today=today)
     parsed_receipt = llm_result.parse
-    # Recognition supplies all display languages in the same paid image call.
-    # Keep domain keys English; only the shared display cache is multilingual.
-    for parsed_item in parsed_receipt.items:
-        translations = {entry.lang: entry.text for entry in parsed_item.name_translations}
-        # The parser's English name is authoritative, even if an optional
-        # display translation incorrectly labels a different string as English.
-        upsert_name_translations(
-            session, source_text=parsed_item.name, translations=translations,
-        )
     if (
         parsed_receipt.purchase_date is not None
         and parsed_receipt.purchase_date_confidence >= PURCHASE_DATE_MIN_CONFIDENCE
@@ -147,41 +145,64 @@ async def ingest_photo(
             continue
         to_insert.append((parsed_item, parsed_item.confidence < CONFIDENCE_FOR_CACHE_WRITE))
 
-    if not to_insert:
-        session.commit()
+    # Complete all network lookups before the first translation or receipt
+    # write. Repeated frozen lots share a lookup but remain separate items.
+    estimates: dict[str, StorageDecision] = {}
+    for parsed_item, _ in to_insert:
+        if not parsed_item.frozen:
+            continue
+        normalized_name = normalize(parsed_item.name)
+        key = storage_cache_key(normalized_name, "frozen")
+        if key in estimates:
+            continue
+        if may_update is not None and not may_update():
+            return summary
+        estimate = await estimate_storage_days(
+            session, household_id=household_id, state="frozen",
+            normalized_name=normalized_name, food_name=parsed_item.name, search=search,
+        )
+        estimates[key] = estimate
+        if estimate.cost_micros_usd:
+            summary.cost_micros_usd = (summary.cost_micros_usd or 0) + estimate.cost_micros_usd
+
+    if may_update is not None and not may_update():
         return summary
 
     try:
+        # The parser's English name is authoritative, even if an optional
+        # display translation incorrectly labels a different string as English.
+        for parsed_item in parsed_receipt.items:
+            upsert_name_translations(
+                session, source_text=parsed_item.name,
+                translations={entry.lang: entry.text for entry in parsed_item.name_translations},
+            )
+        if not to_insert:
+            session.commit()
+            return summary
+
         receipt_id = session.connection().execute(insert(Receipt).values(
             household_id=household_id,
             photo_file_id=photo_file_id,
             purchase_date=purchase_date,
             purchase_date_source=purchase_date_source,
             scanned_at=scanned_at,
-            llm_cost_micros_usd=llm_result.cost_micros_usd,
+            llm_cost_micros_usd=summary.cost_micros_usd,
             store_name=parsed_receipt.store_name,
         ).on_conflict_do_nothing(
             index_elements=["household_id", "photo_file_id"],
         ).returning(col(Receipt.id))).scalar_one_or_none()
         if receipt_id is None:
-            raise DuplicateReceipt(f"Receipt already logged (file_id={photo_file_id})")
-        receipt = session.get(Receipt, receipt_id)
-        assert receipt is not None
+            raise DuplicateReceipt("Receipt already logged")
 
         for parsed_item, is_low_confidence in to_insert:
             normalized_name = normalize(parsed_item.name)
             if parsed_item.frozen:
-                frozen = await resolve_frozen_days(
-                    session,
-                    household_id=household_id,
-                    normalized_name=normalized_name,
-                    food_name=parsed_item.name,
-                    search=search,
+                key = storage_cache_key(normalized_name, "frozen")
+                frozen = cache_storage_days(
+                    session, household_id=household_id, key=key, estimate=estimates[key],
                 )
-                if frozen.cost_micros_usd:
-                    summary.cost_micros_usd = (summary.cost_micros_usd or 0) + frozen.cost_micros_usd
                 shelf_life_days = frozen.days
-                shelf_life_source = "cache" if frozen.cache_was_hit else frozen.source
+                shelf_life_source = frozen.source
                 ingest_source = "cache" if frozen.cache_was_hit else "llm"
                 storage = "frozen"
                 stored_on = purchase_date
@@ -193,8 +214,7 @@ async def ingest_photo(
                     parsed=parsed_item,
                 )
                 shelf_life_days = decision.days
-                shelf_life_source = "cache" if decision.cache_was_hit else "llm"
-                ingest_source = shelf_life_source
+                shelf_life_source = ingest_source = decision.source
                 storage = "default"
                 stored_on = None
                 track_uncached = not decision.cache_was_hit
@@ -209,13 +229,12 @@ async def ingest_photo(
                 shelf_life_days=shelf_life_days,
                 shelf_life_source=shelf_life_source,
                 ingest_shelf_life_source=ingest_source,
-                expires_on=(stored_on or purchase_date)
-                + timedelta(days=shelf_life_days),
+                expires_on=purchase_date + timedelta(days=shelf_life_days),
                 status="active",
                 created_via="receipt",
                 storage=storage,
                 stored_on=stored_on,
-                source_receipt_id=receipt.id,
+                source_receipt_id=receipt_id,
                 created_at=scanned_at,
             )
             session.add(pantry_item)
@@ -237,12 +256,10 @@ async def ingest_photo(
             now=scanned_at,
             commit=False,
         )
-        receipt.llm_cost_micros_usd = summary.cost_micros_usd
-        session.add(receipt)
         session.commit()
     except Exception:
         session.rollback()
         raise
 
-    summary.receipt_id = receipt.id
+    summary.receipt_id = receipt_id
     return summary

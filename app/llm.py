@@ -229,7 +229,7 @@ _PARSE_RECEIPT_TOOL = {
 # OpenAI prices pair ordinary input, cached input and output. Cache writes
 # are 1.25x (30 minutes) or 2.5x (12 hours) ordinary input.
 _OPENAI_TOKEN_RATES = {
-    "gpt-6.2-astra": (8, 0.40, 40),
+    "gpt-6.3-astra": (8, 0.40, 40),
     "gpt-6.2-sol": (2, 0.10, 10),
     "gpt-6.1-terra": (1, 0.05, 5),
     "gpt-6-luna": (0.10, 0.01, 0.50),
@@ -252,7 +252,7 @@ def _reasoning_max_tokens(model: str, regular_limit: int) -> int:
     """Leave room for new reasoning models to think and return visible output."""
     return (
         max(regular_limit, 8192)
-        if model in CURRENT_OPENAI_MODELS | CURRENT_CLAUDE_MODELS
+        if model in CURRENT_OPENAI_MODELS or model in CURRENT_CLAUDE_MODELS
         else regular_limit
     )
 

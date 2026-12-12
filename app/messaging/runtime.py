@@ -7,7 +7,7 @@ import json
 import logging
 from collections.abc import Callable
 from contextlib import contextmanager
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, date, datetime, timedelta
 from zoneinfo import ZoneInfo
 
 import httpx
@@ -15,7 +15,7 @@ from aiogram import Bot
 from aiogram.exceptions import TelegramAPIError
 from aiogram.types import Message
 from sqlalchemy import event as sa_event
-from sqlmodel import col, select
+from sqlmodel import Session, col, select
 
 from app.application.context import ActionContext, CommandContext, Document, Keyboard
 from app.callback_dispatch import apply
@@ -45,6 +45,7 @@ from app.messaging.contracts import (
     MediaRef,
     MessageRef,
     MessagingError,
+    Suppressed,
     TextReceived,
 )
 from app.messaging.identity_service import (
@@ -73,6 +74,22 @@ from app.models import (
 from app.pending_service import utc_naive
 
 log = logging.getLogger(__name__)
+
+
+def _digest_destination(destination: NotificationDestination | None, user_id: int | None) -> bool:
+    return destination is not None and destination.opted_in and destination.user_id == user_id
+
+
+def _digest_due_date(session: Session, user: User, now: datetime) -> date | None:
+    local = now.astimezone(ZoneInfo(user.tz))
+    today = local.date()
+    if (
+        local.hour < user.digest_hour
+        or (user.last_digest_date is not None and user.last_digest_date >= today)
+        or session.get(DigestRun, (user.id, today)) is not None
+    ):
+        return None
+    return today
 
 
 def address_ref(row: MessagingAddress) -> ConversationRef:
@@ -722,9 +739,7 @@ class MessagingRuntime:
                 conversation=incoming.conversation,
                 now=incoming.occurred_at or incoming.received_at,
             )
-            stamp = AuthorizationStamp(
-                user.id, user.household_id, user.membership_generation
-            )
+            stamp = AuthorizationStamp.from_user(user)
             address = address_for(session, incoming.conversation)
             session.commit()
 
@@ -1015,10 +1030,8 @@ class MessagingRuntime:
                     == request.conversation.external_conversation_id,
                 )
             ).first()
-            if isinstance(request.content, DigestNotice) and (
-                destination is None
-                or not destination.opted_in
-                or destination.user_id != row.user_id
+            if isinstance(request.content, DigestNotice) and not _digest_destination(
+                destination, row.user_id
             ):
                 row.status, row.error_code = "suppressed", "opted_out"
                 save_delivery_status(session, row)
@@ -1051,7 +1064,12 @@ class MessagingRuntime:
                     raise MessagingError(
                         ErrorCode.FORBIDDEN, "Membership changed before delivery"
                     )
-                result = await adapter.deliver(request)
+                if isinstance(request.content, DigestNotice) and not _digest_destination(
+                    destination, row.user_id
+                ):
+                    result = Suppressed(reason="opted_out")
+                else:
+                    result = await adapter.deliver(request)
                 if isinstance(result, Accepted):
                     row.status, row.error_code = "accepted", None
                     row.receipts_json = json.dumps(
@@ -1116,35 +1134,41 @@ class MessagingRuntime:
             for destination in destinations:
                 # Existing Telegram cron keeps its compatibility behavior until
                 # the user explicitly selects a connection-managed destination.
-                if destination.connection_id == "legacy-telegram":
+                if not destination.opted_in or destination.connection_id == "legacy-telegram":
                     continue
                 user = session.get(User, destination.user_id)
                 if user is None or user.banned or not user.membership_active:
                     continue
-                local = self.now().astimezone(ZoneInfo(user.tz))
-                if local.hour < user.digest_hour or session.get(
-                    DigestRun, (user.id, local.date())
-                ):
-                    continue
-                if user.last_digest_date and user.last_digest_date >= local.date():
+                today = _digest_due_date(session, user, self.now())
+                if today is None:
                     continue
                 items = list_digest_due(
-                    session, household_id=user.household_id, today=local.date()
+                    session, household_id=user.household_id, today=today
                 )
                 run = DigestRun(
                     user_id=user.id,
-                    local_date=local.date(),
+                    local_date=today,
                     status="silent" if not items else "prepared",
                 )
-                session.add(run)
                 if items:
+                    # Translation can await a provider and commit its own cache.
+                    # Keep the run out of that transaction until delivery is ready.
+                    stamp = AuthorizationStamp.from_user(user)
                     view = await views.digest(
                         session,
                         items,
                         user=user,
-                        today=local.date(),
+                        today=today,
                         translation_llm=self.clients.translation,
                     )
+                    user = stamped_user(session, stamp)
+                    session.refresh(destination)
+                    if (
+                        user is None
+                        or not _digest_destination(destination, user.id)
+                        or _digest_due_date(session, user, self.now()) != today
+                    ):
+                        continue
                     conversation = ConversationRef(
                         connection_id=destination.connection_id,
                         external_conversation_id=destination.external_conversation_id,
@@ -1158,7 +1182,7 @@ class MessagingRuntime:
                             build_digest_keyboard(
                                 view.rendered_items,
                                 has_more=view.has_more,
-                                today=local.date(),
+                                today=today,
                                 lang=user.lang,
                                 names=view.names,
                             )
@@ -1168,7 +1192,7 @@ class MessagingRuntime:
                     delivery = enqueue(
                         session,
                         DeliveryRequest(
-                            delivery_key=f"digest:{user.id}:{local.date()}",
+                            delivery_key=f"digest:{user.id}:{today}",
                             conversation=conversation,
                             content=DigestNotice(
                                 localized_message=content,
@@ -1180,7 +1204,7 @@ class MessagingRuntime:
                         now=self.now(),
                     )
                     run.delivery_id = delivery.id
-                user.last_digest_date = local.date()
+                user.last_digest_date = today
                 session.add(user)
                 session.add(run)
                 session.commit()

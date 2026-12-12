@@ -4,7 +4,14 @@ from __future__ import annotations
 
 from sqlmodel import select
 
-from app.commands import CommandError, parse_digest_at, parse_lang, parse_tz
+from app.commands import (
+    CommandError,
+    parse_digest_at,
+    parse_invite_mode,
+    parse_lang,
+    parse_member_id,
+    parse_tz,
+)
 from app.group_service import (
     GroupBindingConflict,
     GroupBindingUnauthorized,
@@ -251,7 +258,7 @@ async def run_identity_command(runtime, session, incoming, *, operation):
                         household_id=user.household_id,
                         created_by=user.id,
                         now=now,
-                        max_uses=None if arg == "family" else 1,
+                        max_uses=parse_invite_mode(parts[1:]),
                     )
                     text = t("messaging.invite", user.lang, token=result.token)
                 elif name == "household":
@@ -266,15 +273,11 @@ async def run_identity_command(runtime, session, incoming, *, operation):
                     text = t("messaging.left", user.lang)
                     user = None
                 elif name == "remove":
-                    if not arg.isdigit():
-                        raise CommandError(
-                            "Use remove followed by the member ID shown by household"
-                        )
                     remove_member(
                         session,
                         household_id=user.household_id,
                         actor_id=user.id,
-                        target_id=int(arg),
+                        target_id=parse_member_id(parts[1:]),
                     )
                     text = t("messaging.removed", user.lang if user else "en")
                 else:
