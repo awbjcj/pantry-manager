@@ -304,8 +304,11 @@ def downgrade() -> None:
     writes = (
         op.get_bind()
         .execute(
-            sa.text("""SELECT count(*) FROM messaginginbox
-        WHERE connection_id != 'legacy-telegram'""")
+            sa.text("""SELECT
+            EXISTS (SELECT 1 FROM messagingconnection WHERE id != 'legacy-telegram')
+            OR EXISTS (SELECT 1 FROM externalidentity WHERE connection_id != 'legacy-telegram')
+            OR EXISTS (SELECT 1 FROM messaginginbox)
+            OR EXISTS (SELECT 1 FROM messagingoutbox)""")
         )
         .scalar_one()
     )

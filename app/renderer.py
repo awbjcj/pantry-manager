@@ -498,8 +498,6 @@ def build_remove_confirm_keyboard(
     ]]
 
 
-# TODO(user): tune correction/add diff wording and field order against the
-# messages you actually want to read in Telegram.
 def render_correction_diff(
     *,
     pending_id: int,

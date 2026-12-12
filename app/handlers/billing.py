@@ -12,6 +12,8 @@ from app.billing.entitlement import (
     apply_topup,
     effective_tier,
     get_or_create_subscription,
+    has_active_paid_subscription,
+    roll_period_if_due,
     utc_naive,
 )
 from app.billing.ledger import record_payment
@@ -104,6 +106,7 @@ def _validate_checkout(
     query,
     session,
     *,
+    now_provider: NowProvider,
     payer_id: int | None = None,
     allow_existing_subscription: bool = False,
 ):
@@ -123,19 +126,25 @@ def _validate_checkout(
     if (
         sku.kind == "subscription"
         and not allow_existing_subscription
-        and sub is not None
-        and effective_tier(sub) == "family"
-        and sub.telegram_charge_id
+        and has_active_paid_subscription(sub, now=now_provider(payer.tz))
     ):
         raise ValueError("already subscribed")
     return sku, household_id, payer
 
 
-async def handle_pre_checkout(query, *, session_factory):
+async def handle_pre_checkout(
+    query, *, session_factory, now_provider: NowProvider, purchases_enabled: bool
+):
     lang = "en"
+    # Invoice links can outlive a deployment's billing configuration.
+    if not purchases_enabled:
+        await query.answer(ok=False, error_message=t("billing.payments_unavailable", lang))
+        return
     try:
         with session_factory() as session:
-            _sku, _household_id, payer = _validate_checkout(query, session)
+            _sku, _household_id, payer = _validate_checkout(
+                query, session, now_provider=now_provider
+            )
             lang = payer.lang
     except Exception as exc:  # noqa: BLE001
         log.warning("pre_checkout_declined", extra={"error_class": type(exc).__name__})
@@ -153,6 +162,7 @@ async def handle_successful_payment(msg, *, session_factory, now_provider: NowPr
             sku, household_id, payer = _validate_checkout(
                 payment,
                 session,
+                now_provider=now_provider,
                 payer_id=msg.from_user.id,
                 allow_existing_subscription=True,
             )
@@ -193,6 +203,7 @@ async def handle_successful_payment(msg, *, session_factory, now_provider: NowPr
                     payer_telegram_id=payer.telegram_id,
                     expires_at=expires,
                     now=now,
+                    is_first_recurring=payment.is_first_recurring is True,
                 )
                 response = t("billing.subscription_active", payer.lang)
             else:
@@ -230,6 +241,7 @@ async def handle_billing(
         sub = get_or_create_subscription(
             ctx.session, household_id=ctx.user.household_id, now=now
         )
+        roll_period_if_due(ctx.session, sub=sub, now=now)
         tier = effective_tier(sub)
         if tier == "free":
             text = t("billing.plan_free", ctx.user.lang)

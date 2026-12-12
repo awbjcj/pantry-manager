@@ -6,15 +6,20 @@ import logging
 from collections.abc import Callable, Sequence
 from datetime import UTC, datetime
 from pathlib import Path
-from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
+from zoneinfo import ZoneInfo
 
 from aiohttp import web
 from sqlmodel import Session, func, select
 
-from app.billing.entitlement import effective_tier, get_or_create_subscription
+from app.billing.entitlement import (
+    effective_tier,
+    get_or_create_subscription,
+    has_active_paid_subscription,
+)
 from app.billing.meter import snapshot
 from app.billing.plans import SKUS, TIERS, sku_for
 from app.client_set import EMPTY_CLIENTS
+from app.commands import CommandError, parse_digest_at, parse_tz
 from app.handler_support import resolve_authorization
 from app.i18n import LANGS, t
 from app.messaging.identity_service import telegram_user
@@ -24,6 +29,16 @@ from app.webapp_auth import MiniAppAuthError, MiniAppIdentity, validate_init_dat
 
 log = logging.getLogger(__name__)
 SessionFactory = Callable[[], Session]
+
+
+async def _json_object(request: web.Request, lang: str) -> dict:
+    try:
+        body = await request.json()
+    except ValueError as exc:
+        raise web.HTTPBadRequest(text=t("miniapp.invalid_json", lang)) from exc
+    if not isinstance(body, dict):
+        raise web.HTTPBadRequest(text=t("miniapp.object_required", lang))
+    return body
 
 
 def _plan_catalog() -> list[dict[str, object]]:
@@ -80,7 +95,7 @@ def _hosted_account_payload(
         "plan": {
             "tier": effective_tier(subscription),
             "status": subscription.status,
-            "periodEnd": subscription.period_end.isoformat(),
+            "periodEnd": subscription.period_end.replace(tzinfo=UTC).isoformat(),
             "renews": bool(
                 subscription.telegram_charge_id
                 and not subscription.cancel_at_period_end
@@ -175,12 +190,7 @@ class MiniAppApi:
 
     async def workspace_action(self, request):
         workspace = self.workspace_identity(request)
-        try:
-            body = await request.json()
-        except (ValueError, UnicodeError) as exc:
-            raise web.HTTPBadRequest(text=t("miniapp.invalid_json", workspace.lang)) from exc
-        if not isinstance(body, dict):
-            raise web.HTTPBadRequest(text=t("miniapp.object_required", workspace.lang))
+        body = await _json_object(request, workspace.lang)
         if workspace.household_id is None and (
             body.get("kind") != "command"
             or not isinstance(body.get("command"), str)
@@ -271,26 +281,26 @@ class MiniAppApi:
         identity = self.identity(request)
         with self.session_factory() as session:
             user = self.authorized_user(session, identity)
-            body = await request.json()
+            body = await _json_object(request, user.lang)
             household = session.get(Household, user.household_id)
             if household is None:
                 raise web.HTTPNotFound(text="household not found")
-            name = str(body.get("householdName", "")).strip()
-            if user.role == "owner" and name:
+            if user.role == "owner" and "householdName" in body:
+                name = body["householdName"]
+                if not isinstance(name, str) or not name.strip():
+                    raise web.HTTPBadRequest(text="invalid household name")
+                name = name.strip()
                 if len(name) > 80:
                     raise web.HTTPBadRequest(text="household name is too long")
                 household.name = name
                 session.add(household)
             try:
-                hour = int(body["digestHour"])
-                if not 0 <= hour <= 23:
-                    raise ValueError
-            except (KeyError, TypeError, ValueError) as exc:
+                hour = parse_digest_at(str(body.get("digestHour", "")))
+            except CommandError as exc:
                 raise web.HTTPBadRequest(text="invalid digest hour") from exc
-            time_zone = str(body.get("timeZone", ""))
             try:
-                ZoneInfo(time_zone)
-            except ZoneInfoNotFoundError as exc:
+                time_zone = parse_tz(str(body.get("timeZone", "")))
+            except CommandError as exc:
                 raise web.HTTPBadRequest(text="invalid time zone") from exc
             language = str(body.get("language", ""))
             provider = str(body.get("provider", ""))
@@ -318,7 +328,7 @@ class MiniAppApi:
                 or self.payments is None
             ):
                 raise web.HTTPServiceUnavailable(text="payments are unavailable")
-            body = await request.json()
+            body = await _json_object(request, user.lang)
             sku = sku_for(str(body.get("sku", "")))
             if sku is None:
                 raise web.HTTPBadRequest(text="unknown plan")
@@ -328,9 +338,7 @@ class MiniAppApi:
                 raise web.HTTPConflict(text="unlimited accounts need no purchase")
             if (
                 sku.kind == "subscription"
-                and sub
-                and effective_tier(sub) == "family"
-                and sub.telegram_charge_id
+                and has_active_paid_subscription(sub, now=datetime.now(UTC))
             ):
                 raise web.HTTPConflict(text="household already subscribes")
         url = await self.payments.create_checkout(sku=sku, household_id=household_id)
@@ -353,7 +361,7 @@ class MiniAppApi:
                 sub is None
                 or not sub.telegram_charge_id
                 or not sub.payer_telegram_id
-                or effective_tier(sub) != "family"
+                or not has_active_paid_subscription(sub, now=datetime.now(UTC))
             ):
                 raise web.HTTPConflict(text="no active subscription")
             ok = await self.payments.cancel_subscription(
@@ -375,6 +383,8 @@ async def error_middleware(request: web.Request, handler):
         return await handler(request)
     except MiniAppAuthError as exc:
         return web.json_response({"error": str(exc)}, status=401)
+    except web.HTTPRedirection:
+        raise  # Keep the OAuth callback's Location header.
     except web.HTTPException as exc:
         return web.json_response({"error": exc.text or exc.reason}, status=exc.status)
     except Exception:

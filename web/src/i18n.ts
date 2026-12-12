@@ -100,6 +100,7 @@ const english = {
   'manage.cancelled': 'This plan won’t renew.',
   'manage.keep': 'Keep plan',
   'manage.cancel': 'Cancel renewal',
+  'manage.unavailable': 'Renewal changes are unavailable right now.',
 } as const
 
 export type MessageKey = keyof typeof english
@@ -189,6 +190,7 @@ export const messages: Record<Locale, Record<MessageKey, string>> = {
     'manage.cancelled': '这个套餐到期后不会续费。',
     'manage.keep': '保留套餐',
     'manage.cancel': '取消续订',
+    'manage.unavailable': '暂时无法更改续订设置。',
   },
   fr: {
     'brand.name': 'Pantry Manager',
@@ -273,6 +275,7 @@ export const messages: Record<Locale, Record<MessageKey, string>> = {
     'manage.cancelled': 'Ce forfait ne se renouvellera pas.',
     'manage.keep': 'Conserver le forfait',
     'manage.cancel': 'Annuler le renouvellement',
+    'manage.unavailable': 'La modification du renouvellement est temporairement indisponible.',
   },
   es: {
     'brand.name': 'Pantry Manager',
@@ -357,6 +360,7 @@ export const messages: Record<Locale, Record<MessageKey, string>> = {
     'manage.cancelled': 'Este plan no se renovará.',
     'manage.keep': 'Mantener plan',
     'manage.cancel': 'Cancelar renovación',
+    'manage.unavailable': 'No puedes cambiar la renovación en este momento.',
   },
 }
 

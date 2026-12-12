@@ -70,3 +70,25 @@ def test_identity_upgrade_preserves_ledger_and_guards_post_migration_writes(
         ).fetchone()
         assert db.execute("SELECT * FROM paymentevent").fetchall() == ledger_before
     engine.dispose()
+
+
+@pytest.mark.parametrize("revision", ["385cb579c777", "a5b28e451343"])
+def test_downgrade_preserves_configured_connections_before_first_message(
+    migration_db, migration_config, revision
+):
+    command.upgrade(migration_config, revision)
+    with sqlite3.connect(migration_db) as db:
+        db.execute("""
+            INSERT INTO messagingconnection
+            (id, provider, label, settings_json, credential_source, enabled, state,
+             revision, inbound_verified, created_at)
+            VALUES ('managed', 'slack', 'Team', '{}', 'managed', 0, 'unconfigured',
+                    1, 0, CURRENT_TIMESTAMP)
+        """)
+    with pytest.raises(RuntimeError, match="Cannot downgrade"):
+        command.downgrade(migration_config, "0023_pantry_outcome")
+    with sqlite3.connect(migration_db) as db:
+        assert db.execute("SELECT version_num FROM alembic_version").fetchone() == (revision,)
+        assert db.execute(
+            "SELECT label FROM messagingconnection WHERE id='managed'"
+        ).fetchone() == ("Team",)

@@ -327,7 +327,7 @@ class LlmRecipeSource:
         *,
         remaining_cost_micros: int | None = None,
     ) -> tuple[list[SourcedRecipe], int | None]:
-        if not self.available():
+        if not self.available() or _remaining_budget(remaining_cost_micros, None) == 0:
             return [], None
         payload: dict = {
             "ingredients": criteria.include_ingredients,
@@ -346,7 +346,7 @@ class LlmRecipeSource:
         total: int | None = None
         recipes, recipe_cost = await self._recipe_llm.fetch_recipes(prompt=prompt)
         total = _add_known_cost(total, recipe_cost)
-        if _over_budget(total, remaining_cost_micros):
+        if _remaining_budget(remaining_cost_micros, total) == 0:
             return [], total
         candidates = [
             candidate
@@ -389,7 +389,7 @@ class LlmRecipeSource:
                 )
             )
             total = _add_known_cost(total, regen_cost)
-            if _over_budget(total, remaining_cost_micros):
+            if _remaining_budget(remaining_cost_micros, total) == 0:
                 return [], total
             candidates = [
                 candidate

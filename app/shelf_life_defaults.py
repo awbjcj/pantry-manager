@@ -1,7 +1,6 @@
 """Conservative fallback values for manual /add cache misses.
 
-TODO(user): per spec §10.3, expand the map to reflect your kitchen.
-Keep these conservative. Real values get learned via /correct.
+Keep defaults conservative. Household corrections belong in the scoped cache.
 """
 
 from dataclasses import dataclass

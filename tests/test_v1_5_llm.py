@@ -8,6 +8,10 @@ import pytest
 from pydantic import ValidationError
 
 from app.llm import (
+    ADD_SYSTEM_PROMPT,
+    CORRECTION_SYSTEM_PROMPT,
+    OPENAI_ADD_SYSTEM_PROMPT,
+    SYSTEM_PROMPT,
     AnthropicLLMClient,
     AnthropicTextLLMClient,
     CorrectionDiff,
@@ -19,6 +23,16 @@ from app.llm import (
     TextLLMClient,
 )
 from tests.fakes import FakeTextLLMClient
+
+
+def test_pantry_prompts_keep_provider_shapes_and_exclude_maintainer_notes():
+    for prompt in (SYSTEM_PROMPT, CORRECTION_SYSTEM_PROMPT, ADD_SYSTEM_PROMPT, OPENAI_ADD_SYSTEM_PROMPT):
+        assert "TODO(user)" not in prompt
+    assert "list of items" in ADD_SYSTEM_PROMPT
+    assert 'object with an "items" array' in OPENAI_ADD_SYSTEM_PROMPT
+    for prompt in (ADD_SYSTEM_PROMPT, OPENAI_ADD_SYSTEM_PROMPT):
+        assert "canonical English" in prompt
+        assert "Never set both shelf_life_days and expires_on" in prompt
 
 
 class _TextResponse:

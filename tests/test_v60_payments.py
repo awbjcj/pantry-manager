@@ -70,17 +70,45 @@ def _message(household_id: int, *, charge: str = "chg-1", sku: str = "family_mon
     return msg
 
 
+@pytest.mark.parametrize("hosted,configured,allowed", [
+    (False, True, False), (True, False, False), (True, True, True),
+])
+async def test_dispatcher_checks_purchase_gate_for_existing_invoices(
+    factory, hosted, configured, allowed
+):
+    from app.bot import build_dispatcher
+    from app.client_set import EMPTY_CLIENTS
+
+    dispatcher = build_dispatcher(
+        bot=MagicMock(),
+        session_factory=factory,
+        clients=EMPTY_CLIENTS,
+        now_provider=lambda _tz: NOW,
+        on_user_created=MagicMock(),
+        reschedule=MagicMock(),
+        payments=MagicMock() if configured else None,
+        hosted_features_enabled=hosted,
+    )
+    query = _query(invoice_payload("family_monthly", 1))
+    await dispatcher.pre_checkout_query.trigger(query)
+    assert query.answer.await_args.kwargs["ok"] is allowed
+
+
 @pytest.mark.asyncio
 async def test_checkout_rejects_a_payer_from_another_household(factory):
     query = _query(invoice_payload("family_monthly", 1), user_id=99)
-    await handle_pre_checkout(query, session_factory=factory)
+    await handle_pre_checkout(
+        query, session_factory=factory, now_provider=lambda _tz: NOW, purchases_enabled=True
+    )
     assert query.answer.await_args.kwargs["ok"] is False
 
 
 @pytest.mark.asyncio
 async def test_checkout_rejects_wrong_amount(factory):
     query = _query(invoice_payload("family_monthly", 1), amount=1)
-    await handle_pre_checkout(query, session_factory=factory)
+    await handle_pre_checkout(
+        query, session_factory=factory, now_provider=lambda _tz: NOW, purchases_enabled=True
+    )
     assert query.answer.await_args.kwargs["ok"] is False
 
 
@@ -102,7 +130,9 @@ async def test_checkout_rejects_purchases_for_an_unlimited_household(factory):
         db.commit()
     query = _query(invoice_payload("family_monthly", 1))
 
-    await handle_pre_checkout(query, session_factory=factory)
+    await handle_pre_checkout(
+        query, session_factory=factory, now_provider=lambda _tz: NOW, purchases_enabled=True
+    )
 
     assert query.answer.await_args.kwargs["ok"] is False
 
@@ -119,6 +149,52 @@ async def test_successful_payment_is_atomic_and_idempotent(factory):
     with factory() as db:
         assert len(db.exec(select(PaymentEvent)).all()) == 1
         assert db.get(Subscription, 1).tier == "family"
+
+
+@pytest.mark.asyncio
+async def test_billing_and_checkout_recognize_expiry_without_a_quota_read(factory):
+    await handle_successful_payment(
+        _message(1), session_factory=factory, now_provider=lambda _tz: NOW
+    )
+    expires = NOW + timedelta(days=30)
+    for instant, allowed in [(NOW, False), (expires, True)]:
+        query = _query(invoice_payload("family_monthly", 1))
+        await handle_pre_checkout(
+            query, session_factory=factory, now_provider=lambda _tz, at=instant: at,
+            purchases_enabled=True,
+        )
+        assert query.answer.await_args.kwargs["ok"] is allowed
+
+    msg = _message(1)
+    msg.chat.id = 42
+    msg.chat.type = "private"
+    await handle_billing(msg, session_factory=factory, now_provider=lambda _tz: expires)
+    assert "Plan: Free" in msg.answer.await_args.args[0]
+    with factory() as db:
+        assert db.get(Subscription, 1).status == "expired"
+
+
+@pytest.mark.asyncio
+async def test_renewal_preserves_cancellation_reference_but_new_purchase_replaces_it(
+    factory,
+):
+    for day, charge, first, expected in [
+        (0, "initial", True, "initial"),
+        (30, "renewal", False, "initial"),
+        (61, "new-purchase", True, "new-purchase"),
+    ]:
+        now = NOW + timedelta(days=day)
+        msg = _message(1, charge=charge)
+        msg.successful_payment.is_first_recurring = first
+        msg.successful_payment.subscription_expiration_date = int(
+            (now + timedelta(days=30)).timestamp()
+        )
+        await handle_successful_payment(
+            msg, session_factory=factory, now_provider=lambda _tz, at=now: at
+        )
+        msg.answer.assert_awaited_once()
+        with factory() as db:
+            assert db.get(Subscription, 1).telegram_charge_id == expected
 
 
 @pytest.mark.asyncio

@@ -132,6 +132,7 @@ async def test_account_api_uses_signed_identity_and_canonical_billing_data(web_s
         assert body["user"]["name"] == "Alex Chen"
         assert body["household"]["name"] == "The Chen kitchen"
         assert body["plan"]["tier"] == "free"
+        assert datetime.fromisoformat(body["plan"]["periodEnd"]).tzinfo == UTC
         assert body["plans"][1]["code"] == "family_monthly"
         assert body["hostedFeaturesEnabled"] is True
 
@@ -316,6 +317,65 @@ async def test_account_update_validates_persists_and_reschedules(web_state, tmp_
             "openai",
         )
     assert rescheduled == [42]
+
+
+@pytest.mark.parametrize("raw", ["[]", "null", "{"])
+async def test_invalid_json_requests_are_client_errors(web_state, raw):
+    _, payments, app = web_state
+    headers = {"Authorization": _auth(42), "Content-Type": "application/json"}
+    async with TestClient(TestServer(app)) as client:
+        for method, path in (("PATCH", "/api/account"), ("POST", "/api/checkout")):
+            response = await client.request(method, path, headers=headers, data=raw)
+            assert response.status == 400
+            assert (await response.json())["error"]
+    assert not payments.checkouts
+
+
+@pytest.mark.parametrize("field,value", [
+    ("timeZone", ""), ("timeZone", "/invalid"),
+    ("digestHour", 9.5), ("digestHour", True), ("householdName", None),
+])
+async def test_account_rejects_invalid_preferences_without_partial_updates(
+    web_state, field, value
+):
+    sessions, _, app = web_state
+    payload = {
+        "householdName": "Changed", "timeZone": "UTC", "digestHour": 9,
+        "language": "fr", "provider": "openai",
+    }
+    payload[field] = value
+    async with TestClient(TestServer(app)) as client:
+        response = await client.patch(
+            "/api/account", headers={"Authorization": _auth(42)}, json=payload
+        )
+        assert response.status == 400
+    with sessions() as session:
+        household = session.get(Household, 1)
+        assert household is not None and household.name == "The Chen kitchen"
+
+
+async def test_expired_family_can_resubscribe_but_cannot_cancel_without_account_read(web_state):
+    sessions, payments, app = web_state
+    with sessions() as session:
+        sub = session.get(Subscription, 1)
+        assert sub is not None
+        sub.tier = "family"
+        sub.period_end = datetime.now(UTC).replace(tzinfo=None) - timedelta(days=1)
+        sub.period_start = sub.period_end - timedelta(days=30)
+        sub.telegram_charge_id = "old"
+        sub.payer_telegram_id = 42
+        session.commit()
+
+    headers = {"Authorization": _auth(42)}
+    async with TestClient(TestServer(app)) as client:
+        cancel = await client.post("/api/subscription/cancel", headers=headers)
+        assert cancel.status == 409
+        assert not payments.cancellations
+        checkout = await client.post(
+            "/api/checkout", headers=headers, json={"sku": "family_monthly"}
+        )
+        assert checkout.status == 200
+        assert payments.checkouts == [("family_monthly", 1)]
 
 
 @pytest.mark.asyncio

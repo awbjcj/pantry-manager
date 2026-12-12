@@ -171,6 +171,8 @@ test('a correction reply draft survives a newer result moving its card into hist
 test('busy jobs disable action controls and completion moves focus to activity', async ({ page }) => {
   const { state } = await mockKitchen(page)
   await openKitchen(page)
+  let accountReads = 0
+  await page.route('**/api/account', route => { accountReads++; return route.fallback() })
   await page.route('**/api/workspace/actions', async route => {
     state.busy = true
     await route.fulfill({ json: state })
@@ -183,6 +185,44 @@ test('busy jobs disable action controls and completion moves focus to activity',
   await expect(page.getByText('Finished pantry update')).toBeVisible()
   await expect(page.getByRole('region', { name: 'Results' })).toBeFocused()
   await expect(page.locator('.workspace-submit')).toBeEnabled()
+  await expect.poll(() => accountReads).toBe(1)
+})
+
+test('losing household membership clears the prior account and allows joining again', async ({ page }) => {
+  const { state } = await mockKitchen(page, { role: 'member' })
+  await openKitchen(page)
+  state.registered = false
+  await page.route('**/api/account', route => state.registered ? route.fallback() : route.fulfill({ status: 401, json: {} }))
+  await page.getByRole('button', { name: 'Refresh', exact: true }).click()
+  await expect(page.getByText('Set up your own pantry or use an invite to join a household.')).toBeVisible()
+  await expect(page.getByRole('navigation')).toHaveCount(0)
+  await expect(page.getByRole('button', { name: 'Account · Alex Chen' })).toHaveCount(0)
+  state.registered = true
+  await page.getByRole('button', { name: 'Refresh', exact: true }).click()
+  await expect(page.getByRole('navigation')).toBeVisible()
+  await expect(page.locator('.workspace-submit')).toHaveText('Open pantry')
+})
+
+test('a delayed refresh cannot overwrite an action result', async ({ page }) => {
+  const { state } = await mockKitchen(page)
+  await openKitchen(page)
+  const before = structuredClone(state)
+  let release!: () => void
+  const pending = new Promise<void>(resolve => { release = resolve })
+  await page.route('**/api/workspace', async route => {
+    await pending
+    await route.fulfill({ json: before })
+  }, { times: 1 })
+  const refresh = page.locator('.workspace-results-heading button')
+  const started = page.waitForRequest('**/api/workspace')
+  await refresh.click()
+  await started
+  await page.locator('.workspace-submit').click()
+  const card = page.getByText('Result for pantry: food #12')
+  await expect(card).toBeVisible()
+  release()
+  await expect(refresh).toBeEnabled()
+  await expect(card).toBeVisible()
 })
 
 test('invalid receipt files are rejected beside the form without sending an upload', async ({ page }) => {
@@ -234,12 +274,41 @@ test('failed saves keep the draft and announce the error', async ({ page }) => {
   await expect(page.getByRole('button', { name: 'Save changes' })).toBeEnabled()
 })
 
+test('a whitespace-only household name cannot be reported as saved', async ({ page }) => {
+  const { account } = await mockKitchen(page)
+  await page.getByRole('navigation').getByRole('button', { name: 'Account', exact: true }).click()
+  const name = page.getByLabel('Household name')
+  await name.fill('   ')
+  await page.getByRole('button', { name: 'Save changes' }).click()
+  await expect(name).toBeFocused()
+  await expect(name).toHaveValue('   ')
+  expect(account.household.name).toBe('The Chen kitchen')
+})
+
+test('an unavailable saved provider requires an explicit replacement even if only one remains', async ({ page }) => {
+  const { account } = await mockKitchen(page)
+  account.availableProviders = ['openai']
+  await page.reload()
+  await page.getByRole('navigation').getByRole('button', { name: 'Account', exact: true }).click()
+  const provider = page.getByRole('combobox', { name: 'AI service' })
+  await expect(provider).toHaveValue('')
+  await page.getByLabel('Household name').fill('Our kitchen')
+  await page.getByRole('button', { name: 'Save changes' }).click()
+  await expect(provider).toBeFocused()
+  expect(account.user.provider).toBe('gemini')
+  await provider.selectOption('openai')
+  await page.getByRole('button', { name: 'Save changes' }).click()
+  await expect(page.getByText('Changes saved')).toBeVisible()
+  expect(account.user.provider).toBe('openai')
+})
+
 test('payment availability disables purchases while an existing Family plan can still be managed', async ({ page }) => {
   await mockKitchen(page, { billing: false, tier: 'family' })
   await page.getByRole('navigation').getByRole('button', { name: 'Plans', exact: true }).click()
   await expect(page.getByRole('button', { name: '+50 receipts' })).toBeDisabled()
   await page.getByRole('button', { name: 'Manage plan' }).click()
   await expect(page.getByRole('dialog')).toBeVisible()
+  await expect(page.getByRole('button', { name: 'Cancel renewal' })).toBeDisabled()
   await expect(page.getByRole('dialog').getByRole('button', { name: 'Close' })).toBeFocused()
   await page.keyboard.press('Escape')
   await expect(page.getByRole('dialog')).not.toBeVisible()

@@ -8,7 +8,7 @@ from datetime import UTC, date, datetime
 
 from apscheduler.jobstores.base import JobLookupError
 from apscheduler.schedulers.asyncio import AsyncIOScheduler
-from sqlmodel import Session, select
+from sqlmodel import Session, col, select
 
 from app import views
 from app.models import MessagingConnection, NotificationDestination, PantryItem, User
@@ -169,10 +169,14 @@ async def catch_up_missed_digests(
     morning digest instead of losing it.
     """
     with session_factory() as session:
-        statement = select(User)
+        statement = select(User).where(
+            col(User.membership_active).is_(True),
+            col(User.banned).is_(False),
+            col(User.chat_id).is_not(None),
+        )
         if telegram_user_id is not None:
             statement = statement.where(User.telegram_id == telegram_user_id)
-        users = list(session.exec(statement).all())
+        users = session.exec(statement).all()
     sent = 0
     for user in users:
         now = now_provider(user.tz)

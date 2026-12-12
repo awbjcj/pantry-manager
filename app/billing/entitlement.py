@@ -20,6 +20,16 @@ def effective_tier(sub: Subscription) -> str:
     return sub.tier if sub.status == "active" else "free"
 
 
+def has_active_paid_subscription(sub: Subscription | None, *, now: datetime) -> bool:
+    """Check a paid term without requiring a prior quota read to roll it over."""
+    return (
+        sub is not None
+        and effective_tier(sub) == "family"
+        and bool(sub.telegram_charge_id)
+        and utc_naive(sub.period_end) > utc_naive(now)
+    )
+
+
 def get_or_create_subscription(
     session: Session, *, household_id: int, now: datetime
 ) -> Subscription:
@@ -85,15 +95,17 @@ def apply_subscription(
     payer_telegram_id: int,
     expires_at: datetime,
     now: datetime,
+    is_first_recurring: bool = False,
 ) -> Subscription:
     moment = utc_naive(now)
     sub = get_or_create_subscription(session, household_id=household_id, now=moment)
-    was_paid = sub.telegram_charge_id is not None
     tier = sku.grants_tier or "free"
     sub.tier = tier
     sub.status = "active"
     sub.cancel_at_period_end = False
-    if not was_paid:
+    # Cancellation targets the first charge of this subscription. A renewal
+    # keeps it, while a new purchase replaces any previous subscription's ID.
+    if is_first_recurring or sub.telegram_charge_id is None:
         sub.telegram_charge_id = charge_id
     sub.payer_telegram_id = payer_telegram_id
     sub.period_end = utc_naive(expires_at)
@@ -132,11 +144,14 @@ def apply_refund(session: Session, *, household_id: int, now: datetime) -> Subsc
 
 
 def revoke_topup(
-    session: Session, *, household_id: int, sku: Sku, now: datetime
-) -> QuotaUsage:
+    session: Session, *, household_id: int, sku: Sku, purchased_at: datetime, now: datetime
+) -> QuotaUsage | None:
     """Remove one top-up's remaining period grants without changing the tier."""
     sub = get_or_create_subscription(session, household_id=household_id, now=now)
     roll_period_if_due(session, sub=sub, now=now)
+    if utc_naive(purchased_at) < utc_naive(sub.period_start):
+        # This grant already expired. The new period may have its own top-ups.
+        return None
     usage = get_or_create_usage(
         session, household_id=household_id, period_start=sub.period_start
     )

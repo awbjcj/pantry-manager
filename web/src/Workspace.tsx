@@ -124,7 +124,7 @@ function Card({ card, busy, locale, act, reply, setReply, latest = false }: { ca
   </article>
 }
 
-export function WorkspaceView({ data, locale, entry, onAccountChanged }: { data: AccountData | null; locale: Locale; entry: { command: string; nonce: number }; onAccountChanged: () => void }) {
+export function WorkspaceView({ data, locale, entry, onAccountChanged }: { data: AccountData | null; locale: Locale; entry: { command: string; nonce: number }; onAccountChanged: (registered?: boolean) => void }) {
   const [state, setState] = useState<WorkspaceState | null>(null)
   const [selected, setSelected] = useState(entry.command)
   const [value, setValue] = useState('')
@@ -139,14 +139,17 @@ export function WorkspaceView({ data, locale, entry, onAccountChanged }: { data:
   const [replyDrafts, setReplyDrafts] = useState<Record<number, string>>({})
   const active = useRef(true)
   const inFlight = useRef(false)
+  const latestRead = useRef(0)
   const wasBusy = useRef(false)
+  const lastRegistration = useRef(!!data)
   const resultsRef = useRef<HTMLElement>(null)
   const awaitingResult = useRef(false)
   const accountChanged = useRef(onAccountChanged)
   accountChanged.current = onAccountChanged
   const busy = sending || !!state?.busy
   const hosted = data?.hostedFeaturesEnabled ?? state?.hostedFeaturesEnabled ?? false
-  const registered = state?.registered ?? !!data
+  const hasAccount = !!data
+  const registered = state?.registered ?? hasAccount
   const available = features.filter(item => registered ? (!item.hosted || hosted) && (!item.owner || data?.user.role === 'owner') : item.command === 'start' || (item.command === 'join' && hosted))
   const feature = available.find(item => item.command === selected) ?? available[0]
   const category = groups.find(group => group.key === feature.group)!
@@ -173,30 +176,43 @@ export function WorkspaceView({ data, locale, entry, onAccountChanged }: { data:
   useEffect(() => {
     if (state && selected !== feature.command) choose(feature.command)
   }, [state, selected, feature.command])
+
+  async function readWorkspace(manual = false) {
+    if (inFlight.current) return true
+    const request = ++latestRead.current
+    try {
+      const result = await loadWorkspace()
+      if (!active.current || request !== latestRead.current) return true
+      setState(result)
+      setLoadError(null)
+      if (manual) setError(null)
+      // Track the server state separately so a slow account load is not restarted on every poll.
+      const registration = result.registered ?? lastRegistration.current
+      if (registration !== lastRegistration.current || (manual && registration !== hasAccount) || (wasBusy.current && !result.busy)) {
+        accountChanged.current(registration)
+      }
+      lastRegistration.current = registration
+      wasBusy.current = result.busy
+      if (result.registered === false) setSelected(current => current === 'join' ? current : 'start')
+    } catch (cause) {
+      if (!active.current || request !== latestRead.current) return true
+      setLoadError(errorText(cause, locale))
+      return !(cause instanceof ApiError && cause.status === 401)
+    }
+    return true
+  }
+
   useEffect(() => {
     active.current = true
     let stopped = false
-    let authenticated = true
     let timer: ReturnType<typeof setTimeout>
     async function poll() {
-      try {
-        const result = await loadWorkspace()
-        if (stopped) return
-        setState(result)
-        setLoadError(null)
-        if (wasBusy.current && !result.busy) accountChanged.current()
-        wasBusy.current = result.busy
-        if (!result.registered) setSelected(current => current === 'join' ? current : 'start')
-      } catch (cause) {
-        authenticated = !(cause instanceof ApiError && cause.status === 401)
-        if (!stopped) setLoadError(errorText(cause, locale))
-      } finally {
-        if (!stopped && authenticated) timer = setTimeout(poll, 1500)
-      }
+      const keepPolling = await readWorkspace()
+      if (!stopped && keepPolling) timer = setTimeout(poll, 1500)
     }
     void poll()
-    return () => { stopped = true; active.current = false; clearTimeout(timer) }
-  }, [locale])
+    return () => { stopped = true; active.current = false; latestRead.current++; clearTimeout(timer) }
+  }, [locale, hasAccount])
 
   useEffect(() => {
     if (!state || busy || !awaitingResult.current) return
@@ -212,6 +228,8 @@ export function WorkspaceView({ data, locale, entry, onAccountChanged }: { data:
   async function act(body: object, receipt?: File) {
     if (!state || busy || inFlight.current) return
     inFlight.current = true
+    // A poll started before this submission must not replace the new job's state.
+    latestRead.current++
     setSending(true)
     setError(null)
     setConfirmation(false)
@@ -219,8 +237,8 @@ export function WorkspaceView({ data, locale, entry, onAccountChanged }: { data:
       const result = receipt ? await uploadReceipt(state.id, receipt) : await workspaceAction(state.id, body)
       if (!active.current) return
       setState(current => ({ ...current, ...result }))
-      wasBusy.current = true
-      accountChanged.current()
+      wasBusy.current = result.busy
+      if (!result.busy) accountChanged.current(result.registered)
       awaitingResult.current = 'kind' in body && body.kind !== 'callback' && body.kind !== 'reply'
     } catch (cause) {
       if (active.current) setError(errorText(cause, locale))
@@ -245,10 +263,7 @@ export function WorkspaceView({ data, locale, entry, onAccountChanged }: { data:
   async function refreshResults() {
     setRefreshing(true)
     try {
-      const result = await loadWorkspace()
-      if (active.current) { setState(result); setLoadError(null); setError(null) }
-    } catch (cause) {
-      if (active.current) setLoadError(errorText(cause, locale))
+      await readWorkspace(true)
     } finally {
       if (active.current) setRefreshing(false)
     }

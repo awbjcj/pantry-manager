@@ -247,6 +247,7 @@ def build_dispatcher(
         "composer": composer,
         "recipe_sources": recipe_sources,
         "payments": payments,
+        "purchases_enabled": hosted_features_enabled and payments is not None,
         "hosted_features_enabled": hosted_features_enabled,
     }
 
@@ -283,7 +284,7 @@ def build_dispatcher(
         dispatcher.message.register(_bind(_handler, *_dep_names), Command(_name))
 
     dispatcher.pre_checkout_query.register(
-        _bind(handle_pre_checkout, "session_factory")
+        _bind(handle_pre_checkout, "session_factory", "now_provider", "purchases_enabled")
     )
     dispatcher.message.register(
         _bind(handle_successful_payment, "session_factory", "now_provider"),

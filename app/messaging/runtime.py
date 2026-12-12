@@ -53,7 +53,12 @@ from app.messaging.identity_service import (
     observe_destination,
     stamped_user,
 )
-from app.messaging.queue_service import admit_event, enqueue, recover_interrupted
+from app.messaging.queue_service import (
+    admit_event,
+    enqueue,
+    recover_interrupted,
+    save_delivery_status,
+)
 from app.models import (
     DigestRun,
     MessagingAddress,
@@ -433,14 +438,7 @@ class MessagingRuntime:
                                 row.status = status["status"]
                                 if row.status == "failed":
                                     row.error_code = "PROVIDER_DELIVERY_FAILED"
-                                session.add(row)
-                                for run in session.exec(
-                                    select(DigestRun).where(
-                                        DigestRun.delivery_id == row.id
-                                    )
-                                ).all():
-                                    run.status = row.status
-                                    session.add(run)
+                                save_delivery_status(session, row)
             session.commit()
 
     async def start(self):
@@ -993,7 +991,7 @@ class MessagingRuntime:
                 "admin-test:"
             ):
                 row.status, row.error_code = "suppressed", "FORBIDDEN"
-                session.add(row)
+                save_delivery_status(session, row)
                 session.commit()
                 return
             if (
@@ -1007,7 +1005,7 @@ class MessagingRuntime:
                 is None
             ):
                 row.status, row.error_code = "suppressed", "FORBIDDEN"
-                session.add(row)
+                save_delivery_status(session, row)
                 session.commit()
                 return
             destination = session.exec(
@@ -1023,7 +1021,7 @@ class MessagingRuntime:
                 or destination.user_id != row.user_id
             ):
                 row.status, row.error_code = "suppressed", "opted_out"
-                session.add(row)
+                save_delivery_status(session, row)
                 session.commit()
                 return
             row.status, row.attempts = "sending", row.attempts + 1
@@ -1101,12 +1099,7 @@ class MessagingRuntime:
                     extra={"delivery_id": key, "error_class": type(exc).__name__},
                 )
                 row.status, row.error_code = "unknown", "DELIVERY_UNKNOWN"
-            session.add(row)
-            for run in session.exec(
-                select(DigestRun).where(DigestRun.delivery_id == key)
-            ).all():
-                run.status = row.status
-                session.add(run)
+            save_delivery_status(session, row)
             session.commit()
 
     async def prepare_digests(self):

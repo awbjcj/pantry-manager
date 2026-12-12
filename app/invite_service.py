@@ -4,7 +4,7 @@ Pure, session-first functions (mirroring ``pantry_service`` / ``shopping_service
 that manage who belongs to a household. Sharing of pantry, shopping lists, and
 preferences is automatic once two users share a ``household_id`` — every domain
 table is keyed by ``household_id`` — so this module only governs *membership*:
-issuing single-use invites, redeeming them, listing members, and leaving/removing.
+issuing single-use or reusable invites, redeeming them, listing members, and leaving/removing.
 
 Callers pass an explicit ``now`` (no internal clock reads) for deterministic tests.
 """
@@ -14,7 +14,7 @@ import secrets
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 
-from sqlmodel import Session, select
+from sqlmodel import Session, func, select
 
 from app.billing.entitlement import get_or_create_subscription, roll_period_if_due
 from app.group_service import transfer_group_bindings
@@ -124,9 +124,9 @@ def redeem_invite(
     digest_hour: int,
     llm_provider: str,
 ) -> RedeemResult:
-    """Redeem ``token``, creating a new member ``User`` in the invite's household.
+    """Create a member or reactivate a former member in the invite's household.
 
-    Raises ``AlreadyMember`` if the user is already known, ``InviteInvalid`` if
+    Raises ``AlreadyMember`` for active or banned users, ``InviteInvalid`` if
     the token is missing/expired/already-used. The new user's per-user settings
     (tz/digest_hour/llm_provider) come from the deployment defaults; shared
     household data is inherited automatically via ``household_id``.
@@ -175,9 +175,11 @@ def redeem_invite(
 
 
 def seats_used(session: Session, *, household_id: int) -> int:
-    return len(
-        session.exec(select(User).where(User.household_id == household_id, User.membership_active == True)).all()
-    )
+    return session.exec(
+        select(func.count()).select_from(User).where(
+            User.household_id == household_id, User.membership_active == True
+        )
+    ).one()
 
 
 def _require_free_seat(session: Session, *, household_id: int, now: datetime) -> None:
@@ -205,12 +207,12 @@ def _revoke_invites_from(session: Session, *, created_by: int) -> None:
 
 @dataclass(frozen=True)
 class Member:
-    telegram_id: int
+    telegram_id: int  # Historical name for User.id, including linked accounts.
     role: str
 
 
 def list_members(session: Session, *, household_id: int) -> list[Member]:
-    """Return household members, owner first, then by telegram_id."""
+    """Return active members, owner first, then by internal user ID."""
     users = session.exec(
         select(User).where(User.household_id == household_id, User.membership_active == True)
     ).all()
@@ -225,8 +227,7 @@ def remove_member(
     actor_id: int,
     target_id: int,
 ) -> Member:
-    """Owner-only removal of another member. The removed user is deauthorized
-    (their ``User`` row is deleted); shared household data is untouched."""
+    """Revoke membership but retain the account and shared household data."""
     actor = session.get(User, actor_id)
     if actor is None or actor.household_id != household_id or actor.role != "owner":
         raise NotOwner()

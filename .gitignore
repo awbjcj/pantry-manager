@@ -23,6 +23,9 @@ tests/fixtures/private_receipts/
 # Local workspace state
 .omc/
 .worktrees/
+.archify/
+.superpowers/
+.impeccable/hook.cache.json
 
 # IDE
 .vscode/

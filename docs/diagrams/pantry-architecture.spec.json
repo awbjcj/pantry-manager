@@ -199,7 +199,7 @@
       "dot": "emerald",
       "title": "Messaging",
       "items": [
-        "The environment Telegram bot polls. Configured shared connections receive events through callbacks and deliver through the outbox."
+        "Telegram bots poll for updates. Slack and WhatsApp use provider callbacks. Managed connections deliver messages through the outbox."
       ]
     },
     {

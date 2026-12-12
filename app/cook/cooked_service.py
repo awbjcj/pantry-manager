@@ -13,13 +13,14 @@ import json
 from dataclasses import dataclass
 from datetime import date, datetime
 
-from sqlmodel import Session, select
+from sqlalchemy import update
+from sqlmodel import Session, col, select
 
 from app.cook.models import ScoredCandidate
 from app.cook.novelty import count_confirmed, recipe_key
 from app.models import CookedMeal, CookSession, MealPlanEntry, PantryItem
 from app.normalization import normalize
-from app.pantry_service import ListFilter, list_active, mark_eaten
+from app.pantry_service import ListFilter, list_active, set_terminal
 
 
 @dataclass(frozen=True)
@@ -283,38 +284,47 @@ def confirm(
     consume: bool = True,
     user_id: int | None = None,
 ) -> ConfirmResult | None:
-    """Eat the checked rows and finalize the record.
-
-    Iterates the raw `selection_json` rather than the sheet's intersected view:
-    an item another member marked terminal between opening and confirming is no
-    longer active, so it must still be counted as skipped rather than silently
-    vanishing. `mark_eaten` returns `was_already` for those, never raising.
+    """Claim the sheet, eat the still-available selections and commit once.
 
     `consume=False` is the "Nothing used" path — records the meal, touches no
     pantry row.
     """
-    row = _load_row(session, household_id=household_id, cooked_id=cooked_id)
-    if row is None:
-        return None
-    sheet = _sheet(session, row, today=today)
-    by_id = {c.item_id: c.raw_name for c in sheet.candidates}
     eaten: list[str] = []
     skipped = 0
-    if consume:
-        _candidate_ids, selected_ids = _selection_state(row.selection_json)
-        for item_id in sorted(selected_ids):
-            result = mark_eaten(
-                session, household_id=household_id, item_id=item_id, today=today,
-                user_id=user_id,
+    try:
+        claimed = session.connection().execute(
+            update(CookedMeal)
+            .where(
+                col(CookedMeal.id) == cooked_id,
+                col(CookedMeal.household_id) == household_id,
+                col(CookedMeal.confirmed_at).is_(None),
             )
-            if result.applied:
-                # applied implies the row was active, so it is in `by_id`
-                eaten.append(by_id.get(item_id, ""))
-            else:
-                skipped += 1
-    row.confirmed_at = now
-    session.add(row)
-    session.commit()
+            .values(confirmed_at=now)
+        )
+        if claimed.rowcount != 1:
+            session.rollback()
+            return None
+        if consume:
+            # Refresh selections and pantry rows after acquiring the write lock.
+            session.expire_all()
+            row = session.get(CookedMeal, cooked_id)
+            assert row is not None
+            _, selected_ids = _selection_state(row.selection_json)
+            by_id = {item.id: item for item in _candidates_for(session, row, today=today)}
+            for item_id in sorted(selected_ids):
+                item = by_id.get(item_id)
+                if item is None:
+                    skipped += 1
+                    continue
+                result = set_terminal(session, item, "eaten", today=today, user_id=user_id)
+                if result.applied:
+                    eaten.append(item.raw_name)
+                else:
+                    skipped += 1
+        session.commit()
+    except Exception:
+        session.rollback()
+        raise
     return ConfirmResult(eaten_names=eaten, skipped=skipped)
 
 

@@ -58,7 +58,7 @@ def resolve_search_days(result: ShelfLifeSearchResult) -> int | None:
     Rejects low-confidence answers and out-of-range day counts so a noisy search
     never overwrites a reasonable estimate.
     """
-    if result.confidence < SEARCH_MIN_CONFIDENCE:
+    if not SEARCH_MIN_CONFIDENCE <= result.confidence <= 1.0:
         return None
     if result.days is None:
         return None

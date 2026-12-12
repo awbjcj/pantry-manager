@@ -13,7 +13,7 @@ from app.messaging.contracts import (
     IncomingEvent,
     MessagingError,
 )
-from app.models import MessagingInbox, MessagingOutbox, User
+from app.models import DigestRun, MessagingInbox, MessagingOutbox, User
 from app.pending_service import utc_naive
 
 
@@ -69,6 +69,21 @@ def enqueue(
     return row
 
 
+def save_delivery_status(session: Session, row: MessagingOutbox) -> None:
+    """Stage an outbox result and its daily reminder outcome together."""
+    session.add(row)
+    if row.user_id is None or not row.delivery_key.startswith("digest:"):
+        return
+    run = session.exec(
+        select(DigestRun).where(
+            DigestRun.user_id == row.user_id, DigestRun.delivery_id == row.id
+        )
+    ).first()
+    if run is not None:
+        run.status = row.status
+        session.add(run)
+
+
 def recover_interrupted(session: Session, *, now: datetime) -> None:
     # A process restart cannot know whether an in-flight paid provider call or
     # send was accepted. Do not automatically repeat these operations.
@@ -81,7 +96,7 @@ def recover_interrupted(session: Session, *, now: datetime) -> None:
         select(MessagingOutbox).where(MessagingOutbox.status == "sending")
     ).all():
         row.status, row.error_code = "unknown", "DELIVERY_UNKNOWN"
-        session.add(row)
+        save_delivery_status(session, row)
     # Retain deduplication keys while removing old user content.
     for row in session.exec(
         select(MessagingInbox).where(

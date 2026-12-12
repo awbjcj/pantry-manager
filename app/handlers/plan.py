@@ -110,6 +110,9 @@ async def handle_plan(
             provider=user.llm_provider,
             now=now,
         )
+        # Admission may have flushed new quota rows. Release SQLite's writer
+        # lock before waiting for the composer and recipe providers.
+        session.commit()
         progress = await start_progress(msg, t("plan.progress", user.lang))
         had_active = (
             session.exec(
