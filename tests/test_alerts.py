@@ -1,8 +1,36 @@
-from unittest.mock import AsyncMock
+import asyncio
+from datetime import datetime
+from unittest.mock import AsyncMock, Mock
 
 import pytest
 
 from app.alerts import OwnerAlerter
+from app.models import User
+
+
+@pytest.mark.parametrize(
+    ("role", "open_registration", "notify"),
+    [("member", True, False), ("owner", True, True), ("owner", False, False)],
+)
+async def test_registration_alert_only_for_new_households(
+    role, open_registration, notify, caplog,
+):
+    from bin.run import _on_user_created
+
+    user = User(telegram_id=20, role=role, household_id=7, created_at=datetime(2026, 1, 1))
+    alerter = AsyncMock(spec=OwnerAlerter)
+    reschedule = Mock()
+    with caplog.at_level("INFO", logger="pantry-manager"):
+        _on_user_created(
+            user, open_registration=open_registration, reschedule=reschedule, alerter=alerter,
+        )
+        await asyncio.sleep(0)
+    reschedule.assert_called_once_with(user)
+    assert ("household_registered" in caplog.messages) is notify
+    if notify:
+        alerter.alert.assert_awaited_once_with("new_household", "telegram_id=20 household=7")
+    else:
+        alerter.alert.assert_not_called()
 
 
 @pytest.mark.asyncio
@@ -63,7 +91,7 @@ async def test_digest_final_failure_invokes_hook(monkeypatch):
         user_id=7,
         bot=AsyncMock(),
         session_factory=lambda: None,  # type: ignore[arg-type,return-value]
-        today_provider=lambda tz: None,  # type: ignore[arg-type,return-value]
+        now_provider=lambda tz: None,  # type: ignore[arg-type,return-value]
         retry_sleep_seconds=0,
         on_final_failure=hook,
     )

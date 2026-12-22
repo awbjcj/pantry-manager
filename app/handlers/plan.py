@@ -21,7 +21,6 @@ from app.commands import (
 from app.cook import (
     ScoredCandidate,
 )
-from app.cook.recipe_source import ChainedRecipeSource, LlmRecipeSource
 from app.i18n import t
 from app.messaging.adapters.legacy import message_entry
 from app.models import Household, MealPlan, MealPlanEntry, User
@@ -48,24 +47,6 @@ def _plan_uses_expiring(entry: MealPlanEntry) -> bool:
         return DaySpec.model_validate_json(entry.spec_json).purpose == "use_it_up"
     except ValueError:
         return False
-
-
-def _plan_source(
-    recipe_sources, clients: PerUserClients, user: User
-) -> ChainedRecipeSource:
-    recipe_llm = clients.recipe_if_configured(user)
-    nutrition_llm = clients.nutrition_if_configured(user)
-    llm_sources = (
-        [LlmRecipeSource(recipe_llm=recipe_llm, nutrition_llm=nutrition_llm)]
-        if recipe_llm is not None and nutrition_llm is not None
-        else []
-    )
-    return ChainedRecipeSource(
-        [
-            *recipe_sources,
-            *llm_sources,
-        ]
-    )
 
 
 @message_entry
@@ -113,10 +94,9 @@ async def handle_plan(
             now=now,
         )
         selected_composer = composer.for_provider(provider) if decision.allowed else None
-        source = (
-            _plan_source(recipe_sources, clients, user)
-            if decision.allowed
-            else ChainedRecipeSource(list(recipe_sources))
+        source = clients.recipe_search(
+            user, recipe_sources, llm="optional" if decision.allowed else "disabled",
+            may_continue=ctx.is_current,
         )
         # Admission may have flushed new quota rows. Release SQLite's writer
         # lock before waiting for the composer and recipe providers.

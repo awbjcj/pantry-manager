@@ -11,12 +11,14 @@ Callers pass an explicit ``now`` (no internal clock reads) for deterministic tes
 from __future__ import annotations
 
 import secrets
+from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 
 from sqlmodel import Session, func, select
 
 from app.billing.entitlement import get_or_create_subscription, roll_period_if_due
+from app.db import begin_immediate
 from app.group_service import transfer_group_bindings
 from app.models import HouseholdInvite, User
 
@@ -35,7 +37,7 @@ class InviteInvalid(InviteError):
 
 
 class AlreadyMember(InviteError):
-    """The redeeming Telegram user already belongs to a household."""
+    """The account is already active or has been banned."""
 
 
 class NotOwner(InviteError):
@@ -113,28 +115,20 @@ class RedeemResult:
     household_id: int
 
 
-def redeem_invite(
+def stage_invite_redemption(
     session: Session,
     *,
     token: str,
-    telegram_user_id: int,
-    chat_id: int,
     now: datetime,
-    tz: str,
-    digest_hour: int,
-    llm_provider: str,
+    existing: User | None,
+    new_user: Callable[[int, datetime], User],
 ) -> RedeemResult:
-    """Create a member or reactivate a former member in the invite's household.
+    """Stage one membership and one use in the caller's transaction.
 
-    Raises ``AlreadyMember`` for active or banned users, ``InviteInvalid`` if
-    the token is missing/expired/already-used. The new user's per-user settings
-    (tz/digest_hour/llm_provider) come from the deployment defaults; shared
-    household data is inherited automatically via ``household_id``.
+    Resolve the identity after begin_immediate. The adapter supplies defaults
+    only for a new account and may add identity links or a reply before commit.
     """
     moment = _utc_naive(now)
-
-    from app.messaging.identity_service import telegram_user
-    existing = telegram_user(session, telegram_user_id)
     if existing is not None and (existing.membership_active or existing.banned):
         raise AlreadyMember()
 
@@ -149,19 +143,12 @@ def redeem_invite(
 
     _require_free_seat(session, household_id=invite.household_id, now=moment)
 
-    user = existing or User(
-        telegram_id=telegram_user_id,
-        chat_id=chat_id,
-        household_id=invite.household_id,
-        tz=tz,
-        digest_hour=digest_hour,
-        llm_provider=llm_provider,
-        role="member",
-        created_at=moment,
-    )
+    user = existing if existing is not None else new_user(invite.household_id, moment)
     user.household_id = invite.household_id
-    if existing is None and session.get(User, user.id) is not None:
-        user.id = secrets.randbits(62)
+    if existing is None:
+        # A legacy Telegram ID may already be another account's internal ID.
+        while session.get(User, user.id) is not None:
+            user.id = secrets.randbits(62)
     user.membership_active = True
     user.role = "member"
     invite.uses += 1
@@ -169,9 +156,35 @@ def redeem_invite(
     invite.redeemed_at = moment
     session.add(user)
     session.add(invite)
-    session.commit()
-    session.refresh(user)
+    session.flush()
     return RedeemResult(user=user, household_id=invite.household_id)
+
+
+def redeem_invite(
+    session: Session,
+    *,
+    token: str,
+    telegram_user_id: int,
+    chat_id: int,
+    now: datetime,
+    tz: str,
+    digest_hour: int,
+    llm_provider: str,
+) -> RedeemResult:
+    """Resolve the Telegram account and commit before scheduling or notifying."""
+    from app.messaging.identity_service import telegram_user
+
+    begin_immediate(session)
+    result = stage_invite_redemption(
+        session, token=token, now=now, existing=telegram_user(session, telegram_user_id),
+        new_user=lambda household_id, moment: User(
+            telegram_id=telegram_user_id, chat_id=chat_id, household_id=household_id,
+            tz=tz, digest_hour=digest_hour, llm_provider=llm_provider, created_at=moment,
+        ),
+    )
+    session.commit()
+    session.refresh(result.user)
+    return result
 
 
 def seats_used(session: Session, *, household_id: int) -> int:
@@ -207,8 +220,13 @@ def _revoke_invites_from(session: Session, *, created_by: int) -> None:
 
 @dataclass(frozen=True)
 class Member:
-    telegram_id: int  # Historical name for User.id, including linked accounts.
+    user_id: int
     role: str
+
+    @property
+    def telegram_id(self) -> int:
+        """Compatibility alias for callers using the historical internal ID field."""
+        return self.user_id
 
 
 def list_members(session: Session, *, household_id: int) -> list[Member]:
@@ -217,7 +235,7 @@ def list_members(session: Session, *, household_id: int) -> list[Member]:
         select(User).where(User.household_id == household_id, User.membership_active == True)
     ).all()
     ordered = sorted(users, key=lambda u: (u.role != "owner", u.id))
-    return [Member(telegram_id=u.id, role=u.role) for u in ordered]
+    return [Member(user_id=u.id, role=u.role) for u in ordered]
 
 
 def remove_member(
@@ -236,7 +254,7 @@ def remove_member(
     target = session.get(User, target_id)
     if target is None or not target.membership_active or target.household_id != household_id:
         raise MemberNotFound()
-    removed = Member(telegram_id=target.id, role=target.role)
+    removed = Member(user_id=target.id, role=target.role)
     transfer_group_bindings(
         session,
         household_id=household_id,

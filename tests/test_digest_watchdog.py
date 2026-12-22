@@ -6,7 +6,8 @@ import pytest
 from app.models import PantryItem, User
 from app.scheduler import catch_up_missed_digests, send_digest_once
 
-TODAY = date(2026, 7, 8)
+NOON = datetime(2026, 7, 8, 12)
+TODAY = NOON.date()
 
 
 def _seed_due_item(session_factory) -> None:
@@ -39,12 +40,28 @@ async def test_send_digest_marks_last_digest_date(session_factory):
     bot = AsyncMock()
     for expected in (True, False):
         sent = await send_digest_once(
-            user_id=1, bot=bot, session_factory=session_factory, today_provider=lambda tz: TODAY,
+            user_id=1, bot=bot, session_factory=session_factory, now_provider=lambda tz: NOON,
         )
         assert sent is expected
     bot.send_message.assert_awaited_once()
     with session_factory() as db:
         assert db.get(User, 1).last_digest_date == TODAY
+
+
+async def test_early_job_does_not_consume_a_silent_day(session_factory):
+    bot = AsyncMock()
+    assert not await send_digest_once(
+        user_id=1, bot=bot, session_factory=session_factory,
+        now_provider=lambda tz: NOON.replace(hour=7, minute=59),
+    )
+    with session_factory() as db:
+        assert db.get(User, 1).last_digest_date is None
+    _seed_due_item(session_factory)
+    assert await send_digest_once(
+        user_id=1, bot=bot, session_factory=session_factory,
+        now_provider=lambda tz: NOON.replace(hour=8),
+    )
+    bot.send_message.assert_awaited_once()
 
 
 @pytest.mark.asyncio
@@ -53,7 +70,7 @@ async def test_silent_day_also_marks_last_digest_date(session_factory):
         user_id=1,
         bot=AsyncMock(),
         session_factory=session_factory,
-        today_provider=lambda tz: TODAY,
+        now_provider=lambda tz: NOON,
     )
     assert sent is False
     with session_factory() as db:

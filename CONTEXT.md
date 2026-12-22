@@ -4,6 +4,8 @@
 
 Pantry Manager tracks groceries from receipt capture through expiry reminders.
 
+The [glossary](GLOSSARY.md) covers household invitations, member IDs, recipe ranking and Kitchen commands.
+
 ## Language
 
 **Pantry Item**:

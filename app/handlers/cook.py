@@ -11,12 +11,13 @@ from sqlmodel import Session
 from app import handler_support, views
 from app.application.context import keyboard as to_keyboard
 from app.billing.meter import admit, commit
+from app.callback_dispatch import is_not_modified
 from app.client_set import PerUserClients
 from app.cook import (
+    CookSearch,
     NotEnoughItems,
     create_cook_session,
     load_cook_session,
-    mark_status,
     run_cook,
 )
 from app.cook import (
@@ -31,7 +32,6 @@ from app.cook.options import (
     localized_cuisines,
     localized_meal_types,
 )
-from app.cook.recipe_source import ChainedRecipeSource, LlmRecipeSource
 from app.i18n import t
 from app.messaging.adapters.legacy import message_entry
 from app.messaging.identity_service import AuthorizationStamp, stamped_user
@@ -113,7 +113,8 @@ async def handle_history(
             today=ctx.today,
             translation_llm=translation_llm,
         )
-        await msg.reply(view.text)
+        if ctx.is_current():
+            await msg.reply(view.text)
 
 
 def _cuisine_options(household: Household) -> list[str]:
@@ -184,9 +185,9 @@ def _cuisine_full_round_keyboard(
 
 async def _safe_edit_bot(
     bot, *, chat_id: int, message_id: int | None, text: str, keyboard=None
-) -> None:
+) -> bool:
     if bot is None or message_id is None:
-        return
+        return False
     if not callable(getattr(type(bot), "update_text", None)):
         from app.messaging.adapters.legacy import TelegramMessenger
         bot = TelegramMessenger(bot=bot)
@@ -197,8 +198,12 @@ async def _safe_edit_bot(
             text=text,
             actions=keyboard,
         )
+        return True
     except Exception as exc:  # noqa: BLE001 - background edit is best-effort
+        if is_not_modified(exc):
+            return True
         log.warning("cook_edit_failed", extra={"error_class": type(exc).__name__})
+        return False
 
 
 async def run_cook_and_render(
@@ -215,27 +220,26 @@ async def run_cook_and_render(
 ) -> None:
     household_id = authorization.household_id
 
-    def is_authorized() -> bool:
-        # Do not reuse a session that may have cached the member or a DB snapshot.
+    async def edit_if_authorized(*, chat_id, message_id, text, keyboard=None) -> bool:
         with session_factory() as current:
-            return stamped_user(current, authorization) is not None
-
-    async def edit_if_authorized(*, chat_id, message_id, text, keyboard=None) -> None:
-        if is_authorized():
-            await _safe_edit_bot(
-                bot, chat_id=chat_id, message_id=message_id, text=text, keyboard=keyboard
-            )
+            if stamped_user(current, authorization) is None:
+                return False
+        return await _safe_edit_bot(
+            bot, chat_id=chat_id, message_id=message_id, text=text, keyboard=keyboard
+        )
 
     with session_factory() as session:
+        search = CookSearch(session, cook_id, authorization)
         user = stamped_user(session, authorization)
         if user is None:
+            search.finish("cancelled")
             return
         cook = load_cook_session(session, household_id=household_id, cook_id=cook_id)
         if cook is None or cook.status != "ready":
             return
         household = session.get(Household, household_id)
         if household is None:
-            mark_status(session, cook=cook, status="cancelled")
+            search.finish("cancelled")
             await edit_if_authorized(
                 chat_id=cook.chat_id,
                 message_id=cook.message_id,
@@ -245,7 +249,6 @@ async def run_cook_and_render(
         profile = profile_from_household(household)
         chat_id = cook.chat_id
         message_id = cook.message_id
-        today = now_provider(user_tz).date()
         now = now_provider(user_tz)
         provider = user.llm_provider
         decision = admit(
@@ -256,96 +259,73 @@ async def run_cook_and_render(
             now=now,
         )
         if not decision.allowed:
-            mark_status(session, cook=cook, status="cancelled")
+            search.finish("cancelled")
             await edit_if_authorized(
                 chat_id=chat_id,
                 message_id=message_id,
                 text=t("quota.degraded.cook", user.lang),
             )
             return
-        selected_selection_llm = clients.selection(user)
-        selected_recipe_llm = clients.recipe(user)
-        selected_nutrition_llm = clients.nutrition(user)
-        source = ChainedRecipeSource(
-            [
-                *recipe_sources,
-                LlmRecipeSource(
-                    recipe_llm=selected_recipe_llm, nutrition_llm=selected_nutrition_llm
-                ),
-            ]
-        )
         cost_before = cook.llm_cost_micros_usd or 0
-        # Release any admission writes before waiting on a provider.
-        session.commit()
         cards = []
+        published = False
+        failure = None
         try:
+            selection = clients.selection(user)
+            source = clients.recipe_search(
+                user, recipe_sources, llm="required", may_continue=search.is_current,
+            )
+            # Release any admission writes before waiting on a provider.
+            session.commit()
             cards = await run_cook(
                 session,
                 cook=cook,
                 profile=profile,
-                selection_llm=selected_selection_llm,  # type: ignore[arg-type]
+                selection_llm=selection,
                 source=source,
-                today=today,
+                today=now.date(),
+                search=search,
+            )
+            if not search.is_current():
+                return
+            # Keep the search claim until translation has finished so a newer
+            # /cook can still supersede this result without spending an action.
+            view = await views.cook_result(
+                session, cards, user=user, show_alternatives=False,
+                translation_llm=translation_llm,
+            )
+            if not search.is_current():
+                return
+            keyboard = None
+            if cards:
+                keyboard = to_keyboard(build_cook_result_keyboard(
+                    cook_id, has_alternatives=len(cards) > 1, lang=user.lang,
+                    source_url=cards[0].recipe.source_url,
+                ))
+            published = await edit_if_authorized(
+                chat_id=chat_id, message_id=message_id, text=view.text, keyboard=keyboard,
             )
         except NotEnoughItems:
-            mark_status(session, cook=cook, status="cancelled")
-            await edit_if_authorized(
-                chat_id=chat_id,
-                message_id=message_id,
-                text=t("cook.not_enough_items", user.lang),
-            )
-            return
+            failure = "cook.not_enough_items"
         except Exception as exc:  # noqa: BLE001 - /cook must never crash the bot
-            log.warning(
-                "cook_pipeline_failed",
-                extra={"error_class": type(exc).__name__, "error": str(exc)},
-            )
-            mark_status(session, cook=cook, status="cancelled")
-            await edit_if_authorized(
-                chat_id=chat_id,
-                message_id=message_id,
-                text=t("cook.build_failed", user.lang),
-            )
-            return
+            log.warning("cook_pipeline_failed", extra={"error_class": type(exc).__name__})
+            failure = "cook.build_failed"
         finally:
+            finished = search.finish("done" if published else "cancelled", publish=published)
             commit(
                 session,
                 household_id=household_id,
                 op="cook",
                 provider=provider,
                 cost_micros=max(0, (cook.llm_cost_micros_usd or 0) - cost_before),
-                charge_action=bool(cards),
+                charge_action=finished and published and bool(cards),
                 now=now,
             )
 
-        if not is_authorized():
-            mark_status(session, cook=cook, status="cancelled")
-            return
-
-        mark_status(session, cook=cook, status="done")
-        view = await views.cook_result(
-            session,
-            cards,
-            user=user,
-            show_alternatives=False,
-            translation_llm=translation_llm,
-        )
-        text = view.text
-        keyboard = (
-            to_keyboard(
-                build_cook_result_keyboard(
-                    cook_id,
-                    has_alternatives=len(cards) > 1,
-                    lang=user.lang,
-                    source_url=cards[0].recipe.source_url,
-                )
+        if finished and failure is not None:
+            await edit_if_authorized(
+                chat_id=chat_id, message_id=message_id, text=t(failure, user.lang)
             )
-            if cards
-            else None
-        )
-        await edit_if_authorized(
-            chat_id=chat_id, message_id=message_id, text=text, keyboard=keyboard
-        )
 
 
 COMMANDS = (

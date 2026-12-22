@@ -4,6 +4,8 @@
 
 Pantry Manager 跟踪从购物小票采集到临期提醒的整个食品管理流程。
 
+[术语表](GLOSSARY.zh-CN.md)介绍家庭邀请、成员 ID、食谱排序和厨房操作。
+
 ## 术语
 
 **食品库条目（Pantry Item）**：

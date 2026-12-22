@@ -87,7 +87,7 @@ export const workspaceCopy = {
   other: ['Other', '其他', 'Autres', 'Otros'],
   item: ['Food number', '食材编号', 'Numéro de l’aliment', 'Número del alimento'],
   days: ['Days', '天数', 'Jours', 'Días'],
-  member: ['Member’s Telegram ID', '成员的 Telegram ID', 'Identifiant Telegram du membre', 'ID de Telegram del miembro'],
+  member: ['Member ID', '成员 ID', 'Identifiant du membre', 'ID del miembro'],
   code: ['Invite code', '邀请码', 'Code d’invitation', 'Código de invitación'],
   groupId: ['Group ID (for group admins)', '群组 ID（仅限群管理员）', 'Identifiant du groupe (administrateurs)', 'ID del grupo (solo admins)'],
   mode: ['Invite type', '邀请类型', 'Type d’invitation', 'Tipo de invitación'],

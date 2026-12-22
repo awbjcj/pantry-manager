@@ -1,14 +1,64 @@
 from __future__ import annotations
 
+from dataclasses import dataclass, field
 from datetime import datetime, timedelta
+from typing import Literal
 
-from sqlmodel import Session, select
+from sqlalchemy import update
+from sqlmodel import Session, col, select
 
+from app.messaging.identity_service import AuthorizationStamp, stamped_user
 from app.models import CookSession
 from app.pending_service import utc_naive
 
 COOK_TTL_MINUTES = 10
 ALLOWED_COOK_STATUSES = {"collecting", "ready", "done", "cancelled", "expired"}
+
+
+@dataclass
+class CookSearch:
+    """A ready session belongs to the original membership until superseded."""
+
+    session: Session
+    cook_id: int
+    authorization: AuthorizationStamp
+    _cards: str | None = field(default=None, init=False, repr=False)
+    _offset: int | None = field(default=None, init=False)
+
+    def is_current(self) -> bool:
+        # Read the live status even if this session cached the old cook before I/O.
+        return stamped_user(self.session, self.authorization) is not None and (
+            self.session.exec(
+                select(CookSession.status).where(
+                    CookSession.id == self.cook_id,
+                    CookSession.household_id == self.authorization.household_id,
+                )
+            ).one_or_none() == "ready"
+        )
+
+    def stage(self, cards_json: str, *, offset: int | None) -> None:
+        """Keep pending cards outside the ORM until the view is ready."""
+        self._cards = cards_json
+        self._offset = offset
+
+    def finish(self, status: Literal["done", "cancelled"], *, publish: bool = False) -> bool:
+        """Replace cards and release our claim together, only if the search still owns it."""
+        statement = (
+            update(CookSession)
+            .where(
+                col(CookSession.id) == self.cook_id,
+                col(CookSession.household_id) == self.authorization.household_id,
+                col(CookSession.status) == "ready",
+            )
+            .values(status=status)
+        )
+        if publish and status == "done" and self._cards is not None:
+            statement = statement.values(candidates_json=self._cards, chosen_index=0)
+            if self._offset is not None:
+                statement = statement.values(search_offset=self._offset)
+        changed = self.session.connection().execute(statement)
+        self.session.commit()
+        return changed.rowcount == 1
 
 
 def supersede_active(session: Session, *, household_id: int) -> int:

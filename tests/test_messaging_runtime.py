@@ -245,7 +245,7 @@ async def test_digest_is_once_per_local_day_and_selected_destination(
         user_id=user_id,
         bot=bot,
         session_factory=state.session_factory,
-        today_provider=lambda tz: NOW.date(),
+        now_provider=lambda tz: NOW,
     )
     bot.send_message.assert_not_awaited()
     await state.prepare_digests()
@@ -282,6 +282,23 @@ async def test_digest_rechecks_recipient_after_translation(state, change):
         assert session.exec(select(MessagingOutbox)).all() == []
         assert session.exec(select(DigestRun)).all() == []
         assert session.get(User, user_id).last_digest_date is None
+
+
+async def test_managed_digest_rechecks_snoozes_before_enqueue(state):
+    user_id = _due_digest(state, lang="fr")
+
+    async def translate(*, texts, lang):
+        with state.session_factory() as session:
+            session.exec(select(PantryItem)).one().snoozed_until = NOW.date() + timedelta(days=1)
+            session.commit()
+        return ["Pomme"], 0
+
+    state.clients = PerUserClients.for_tests(translation=SimpleNamespace(translate=translate))
+    await state.prepare_digests()
+    with state.session_factory() as session:
+        assert session.exec(select(MessagingOutbox)).all() == []
+        assert session.exec(select(DigestRun)).one().status == "silent"
+        assert session.get(User, user_id).last_digest_date == NOW.date()
 
 
 @pytest.mark.asyncio
@@ -340,7 +357,7 @@ async def test_legacy_link_preserves_reminders_for_user_registered_after_startup
             user_id=42,
             bot=bot,
             session_factory=state.session_factory,
-            today_provider=lambda tz: NOW.date(),
+            now_provider=lambda tz: NOW,
         )
 
     assert await send_digest()

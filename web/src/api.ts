@@ -1,8 +1,10 @@
+import { features } from './kitchen'
 import type { AccountData, WorkspaceState } from './types'
 
 export const demoMode = import.meta.env.VITE_DEMO_MODE === 'true'
 
 export const demoAccount: AccountData = {
+  membershipVersion: 'demo',
   user: {
     telegramId: 1,
     name: 'Alex Chen',
@@ -47,47 +49,73 @@ export class ApiError extends Error {
 
 async function request<T>(path: string, init?: RequestInit): Promise<T> {
   const response = await fetch(path, { ...init, headers: { ...headers(), ...init?.headers } })
-  const body = await response.json().catch(() => ({}))
-  if (!response.ok) throw new ApiError(body.error || 'Something went wrong', response.status)
+  const body = await response.json().catch(() => null)
+  if (!response.ok) throw new ApiError(body?.error || 'Something went wrong', response.status)
+  if (!body || typeof body !== 'object' || Array.isArray(body)) throw new Error('Invalid API response')
   return body as T
 }
 
+async function requestWorkspace(path: string, init?: RequestInit): Promise<WorkspaceState> {
+  const state = await request<WorkspaceState>(path, init)
+  if (typeof state.id !== 'string' || !state.id || typeof state.busy !== 'boolean'
+    || !Array.isArray(state.cards) || !Array.isArray(state.notices)) {
+    throw new Error('Incomplete workspace response')
+  }
+  return state
+}
+
 export async function loadWorkspace(): Promise<WorkspaceState> {
-  return request('/api/workspace')
+  const state = await requestWorkspace('/api/workspace')
+  const actions = state.availableActions
+  if (!Array.isArray(actions) || !features.some(feature => actions.includes(feature.command))) {
+    throw new Error('Missing Kitchen actions')
+  }
+  return state
 }
 
 export async function workspaceAction(workspaceId: string, action: object): Promise<WorkspaceState> {
-  return request('/api/workspace/actions', {
+  return requestWorkspace('/api/workspace/actions', {
     method: 'POST', body: JSON.stringify({ ...action, workspaceId, requestId: crypto.randomUUID() }),
   })
 }
 
 export async function uploadReceipt(workspaceId: string, file: File): Promise<WorkspaceState> {
-  return request('/api/workspace/photo', {
+  return requestWorkspace('/api/workspace/photo', {
     method: 'POST', body: file,
     headers: { 'Content-Type': file.type, 'X-Workspace-Id': workspaceId, 'X-Request-Id': crypto.randomUUID() },
   })
 }
 
 export async function loadAccount(): Promise<AccountData> {
-  return demoMode ? demoAccount : request<AccountData>('/api/account')
+  if (demoMode) return demoAccount
+  const account = await request<AccountData>('/api/account')
+  if (typeof account.membershipVersion !== 'string' || !account.membershipVersion
+    || typeof account.user?.name !== 'string' || !account.household || !account.plan || !account.quota
+    || !Array.isArray(account.plans) || !Array.isArray(account.availableProviders)) {
+    throw new Error('Incomplete account response')
+  }
+  return account
 }
 
-export async function saveAccount(payload: object): Promise<void> {
-  if (demoMode) return
-  await request('/api/account', { method: 'PATCH', body: JSON.stringify(payload) })
-}
-
-export async function createCheckout(sku: string): Promise<string> {
-  if (demoMode) return 'https://t.me/$demo-invoice'
-  const result = await request<{ invoiceUrl: string }>('/api/checkout', {
-    method: 'POST',
-    body: JSON.stringify({ sku }),
+function accountMutation<T>(path: string, method: 'PATCH' | 'POST', version: string, payload: object) {
+  return request<T>(path, {
+    method, body: JSON.stringify(payload), headers: { 'X-Membership-Version': version },
   })
+}
+
+export async function saveAccount(version: string, payload: object): Promise<void> {
+  if (demoMode) return
+  await accountMutation('/api/account', 'PATCH', version, payload)
+}
+
+export async function createCheckout(version: string, sku: string): Promise<string> {
+  if (demoMode) return 'https://t.me/$demo-invoice'
+  const result = await accountMutation<{ invoiceUrl: string }>('/api/checkout', 'POST', version, { sku })
+  if (!result.invoiceUrl) throw new Error('Missing invoice')
   return result.invoiceUrl
 }
 
-export async function cancelRenewal(): Promise<void> {
+export async function cancelRenewal(version: string): Promise<void> {
   if (demoMode) return
-  await request('/api/subscription/cancel', { method: 'POST', body: '{}' })
+  await accountMutation('/api/subscription/cancel', 'POST', version, {})
 }

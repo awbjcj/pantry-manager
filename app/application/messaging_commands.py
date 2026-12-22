@@ -2,8 +2,6 @@
 
 from __future__ import annotations
 
-from sqlmodel import select
-
 from app.commands import (
     CommandError,
     parse_digest_at,
@@ -12,6 +10,7 @@ from app.commands import (
     parse_member_id,
     parse_tz,
 )
+from app.db import begin_immediate
 from app.group_service import (
     GroupBindingConflict,
     GroupBindingUnauthorized,
@@ -19,14 +18,12 @@ from app.group_service import (
 )
 from app.i18n import t
 from app.invite_service import (
-    AlreadyMember,
     InviteError,
-    InviteInvalid,
-    _require_free_seat,
     create_invite,
     leave_household,
     list_members,
     remove_member,
+    stage_invite_redemption,
 )
 from app.messaging.contracts import (
     ChatMessage,
@@ -45,36 +42,21 @@ from app.messaging.identity_service import (
     select_destination,
 )
 from app.messaging.queue_service import enqueue
-from app.models import ConversationBinding, ExternalIdentity, HouseholdInvite, User
-from app.pending_service import utc_naive
+from app.models import ConversationBinding, ExternalIdentity, User
 
 
 def join(session, *, incoming, connection, token, now, provider):
-    user = resolve_existing_user(session, actor=incoming.actor, connection=connection)
-    if user and (user.banned or user.membership_active):
-        raise AlreadyMember()
-    invite = session.exec(
-        select(HouseholdInvite).where(HouseholdInvite.token == token)
-    ).first()
-    if (
-        invite is None
-        or invite.expires_at <= utc_naive(now)
-        or (invite.max_uses is not None and invite.uses >= invite.max_uses)
-    ):
-        raise InviteInvalid()
-    _require_free_seat(session, household_id=invite.household_id, now=now)
-    if user is None:
-        user = User(
-            household_id=invite.household_id,
-            role="member",
-            llm_provider=provider,
-            created_at=utc_naive(now),
-        )
+    existing = resolve_existing_user(session, actor=incoming.actor, connection=connection)
+    result = stage_invite_redemption(
+        session, token=token, now=now, existing=existing,
+        new_user=lambda household_id, moment: User(
+            household_id=household_id, llm_provider=provider, created_at=moment,
+        ),
+    )
+    user = result.user
     if connection.provider == "telegram":
         user.telegram_id = int(incoming.actor.external_user_id)
         user.chat_id = int(incoming.conversation.external_conversation_id)
-    session.add(user)
-    session.flush()
     if (
         session.get(ExternalIdentity, (connection.id, incoming.actor.external_user_id))
         is None
@@ -86,15 +68,6 @@ def join(session, *, incoming, connection, token, now, provider):
                 user_id=user.id,
             )
         )
-    user.household_id, user.membership_active, user.role = (
-        invite.household_id,
-        True,
-        "member",
-    )
-    invite.uses += 1
-    invite.redeemed_by, invite.redeemed_at = user.id, utc_naive(now)
-    session.add(user)
-    session.add(invite)
     return user
 
 
@@ -124,11 +97,15 @@ async def run_identity_command(runtime, session, incoming, *, operation):
     }
     if name not in commands:
         return False
+    joining = name == "join" or (name == "start" and len(parts) == 2)
     now, settings, user = runtime.now(), runtime.settings, None
     reschedule_user = None
     try:
         from app.messaging.connection_service import require_connection
 
+        if joining:
+            # A connection may be disabled while a competing join is finishing.
+            begin_immediate(session)
         connection = require_connection(session, incoming.actor.connection_id)
         if not connection.enabled:
             raise MessagingError(ErrorCode.FORBIDDEN, "Connection is disabled")
@@ -139,7 +116,7 @@ async def run_identity_command(runtime, session, incoming, *, operation):
         if name == "link" and len(parts) == 2:
             redeem_link(session, token=parts[1], actor=incoming.actor, now=now)
             text = t("messaging.link_pending", user.lang if user else "en")
-        elif name == "join" or (name == "start" and len(parts) == 2):
+        elif joining:
             if not settings.hosted_features_enabled or len(parts) != 2:
                 raise MessagingError(
                     ErrorCode.FORBIDDEN, "Household invitations are unavailable"
@@ -266,7 +243,7 @@ async def run_identity_command(runtime, session, incoming, *, operation):
                     text = (
                         t("household.title", user.lang, n=len(members))
                         + "\n"
-                        + "\n".join(f"{m.telegram_id}: {m.role}" for m in members)
+                        + "\n".join(f"{m.user_id}: {m.role}" for m in members)
                     )
                 elif name == "leave":
                     leave_household(session, telegram_user_id=user.id)

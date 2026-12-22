@@ -138,6 +138,44 @@ def test_redeem_invite_creates_member_and_marks_single_use(session):
     assert stored.redeemed_at is not None
 
 
+def test_telegram_join_does_not_take_over_an_unlinked_member_with_the_same_id(session):
+    now = _now()
+    session.add(User(id=1234, household_id=1, created_at=now))
+    session.commit()
+    invitation = create_invite(session, household_id=1, created_by=1, now=now)
+    result = redeem_invite(
+        session, token=invitation.token, telegram_user_id=1234, chat_id=1234, now=now,
+        tz="UTC", digest_hour=8, llm_provider="gemini",
+    )
+    assert result.user.id != 1234 and result.user.telegram_id == 1234
+    assert session.get(User, 1234).telegram_id is None
+    assert session.exec(select(HouseholdInvite)).one().redeemed_by == result.user.id
+    assert {member.user_id for member in list_members(session, household_id=1)} == {
+        1, 1234, result.user.id,
+    }
+
+
+def test_staged_redemption_rolls_back_both_membership_and_usage(session):
+    from app.db import begin_immediate
+    from app.invite_service import stage_invite_redemption
+
+    now = _now()
+    invite = create_invite(session, household_id=1, created_by=1, now=now)
+    begin_immediate(session)
+    result = stage_invite_redemption(
+        session, token=invite.token, now=now, existing=None,
+        new_user=lambda household_id, moment: User(
+            id=1234, household_id=household_id, created_at=moment,
+        ),
+    )
+    assert result.user.id == 1234 and result.user.telegram_id is None
+    stored = session.exec(select(HouseholdInvite)).one()
+    assert (stored.uses, stored.redeemed_by) == (1, 1234)
+    session.rollback()
+    assert session.get(User, 1234) is None
+    assert (stored.uses, stored.redeemed_by, stored.redeemed_at) == (0, None, None)
+
+
 def test_redeem_invite_is_single_use(session):
     inv = create_invite(session, household_id=1, created_by=1, now=_now())
     redeem_invite(
@@ -607,6 +645,20 @@ async def test_handle_join_redeems_invite(session, monkeypatch):
     assert joined is not None and joined.household_id == 1 and joined.role == "member"
     assert joined.llm_provider == "deepseek"
     created.assert_called_once()
+
+
+@pytest.mark.parametrize("reason", ["already_member", "invalid", "full"])
+async def test_join_releases_writer_before_error_reply(disk_user_engine, check_sqlite_writer, reason):
+    with Session(disk_user_engine) as session:
+        invite = create_invite(session, household_id=1, created_by=1, now=_now())
+        if reason == "full":
+            session.add(User(telegram_id=2, household_id=1, created_at=_now()))
+            session.commit()
+    token = "invalid" if reason == "invalid" else invite.token
+    msg = _msg(f"/join {token}", user_id=1 if reason == "already_member" else 3)
+    msg.answer.side_effect = lambda _text: check_sqlite_writer()
+    await handle_join(msg, session_factory=lambda: Session(disk_user_engine))
+    msg.answer.assert_awaited_once()
 
 
 @pytest.mark.asyncio

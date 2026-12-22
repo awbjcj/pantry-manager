@@ -3,6 +3,7 @@ from __future__ import annotations
 import hashlib
 import json as _json
 import logging
+from collections.abc import Callable
 from typing import Protocol
 
 from app.cook.logic import violates_exclusions
@@ -314,9 +315,12 @@ class TheMealDbSource:
 class LlmRecipeSource:
     """Last-resort source: the existing recipe LLM plus nutrition LLM."""
 
-    def __init__(self, *, recipe_llm, nutrition_llm):
+    def __init__(
+        self, *, recipe_llm, nutrition_llm, may_continue: Callable[[], bool] | None = None,
+    ):
         self._recipe_llm = recipe_llm
         self._nutrition_llm = nutrition_llm
+        self._may_continue = may_continue
 
     def available(self) -> bool:
         return self._recipe_llm is not None and self._nutrition_llm is not None
@@ -346,7 +350,9 @@ class LlmRecipeSource:
         total: int | None = None
         recipes, recipe_cost = await self._recipe_llm.fetch_recipes(prompt=prompt)
         total = _add_known_cost(total, recipe_cost)
-        if _remaining_budget(remaining_cost_micros, total) == 0:
+        if _remaining_budget(remaining_cost_micros, total) == 0 or (
+            self._may_continue is not None and not self._may_continue()
+        ):
             return [], total
         candidates = [
             candidate
@@ -390,7 +396,9 @@ class LlmRecipeSource:
                 log.warning("recipe_regeneration_failed", extra={"error_class": type(exc).__name__})
                 return [], total
             total = _add_known_cost(total, regen_cost)
-            if _remaining_budget(remaining_cost_micros, total) == 0:
+            if _remaining_budget(remaining_cost_micros, total) == 0 or (
+                self._may_continue is not None and not self._may_continue()
+            ):
                 return [], total
             candidates = [
                 candidate
@@ -426,8 +434,9 @@ class LlmRecipeSource:
 
 
 class ChainedRecipeSource:
-    def __init__(self, sources: list):
+    def __init__(self, sources: list, *, may_continue: Callable[[], bool] | None = None):
         self._sources = sources
+        self._may_continue = may_continue
         # A fresh chain per request tracks spend across days and retries even
         # when a plan cannot be published or a swap finds no new recipe.
         self.reported_cost_micros = 0
@@ -445,6 +454,9 @@ class ChainedRecipeSource:
         for source in self._sources:
             if not source.available():
                 continue
+            # A previous lookup may have yielded to a revocation or a newer job.
+            if self._may_continue is not None and not self._may_continue():
+                break
             source_budget = _remaining_budget(remaining_cost_micros, total)
             try:
                 recipes, cost = await source.search(

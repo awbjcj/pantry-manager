@@ -14,6 +14,7 @@ from app.client_set import PerUserClients
 from app.commands import (
     CommandError,
     parse_basic_add,
+    parse_correct_args,
     parse_correct_reply_marker,
     parse_item_id_arg,
     parse_list_filter,
@@ -587,12 +588,8 @@ async def handle_correct(
         if ctx is None:
             return
         session, user = ctx.session, ctx.user
-        parts = (msg.text or "").split(maxsplit=2)
-        if len(parts) < 3 or not parts[2].strip():
-            await msg.reply("usage: /correct <item_id> <free text>")
-            return
         try:
-            item_id = parse_item_id_arg(parts[1].strip())
+            item_id, correction = parse_correct_args((msg.text or "").split(maxsplit=2)[1:])
         except CommandError as exc:
             await msg.reply(str(exc))
             return
@@ -605,7 +602,7 @@ async def handle_correct(
             return
         await _propose_and_send_correction(
             msg, ctx=ctx, now=now_provider(user.tz), item=item,
-            user_text=parts[2].strip(), clients=clients,
+            user_text=correction, clients=clients,
         )
 
 

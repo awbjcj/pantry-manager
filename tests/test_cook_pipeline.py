@@ -191,6 +191,58 @@ def test_cook_and_more_use_food_history_for_ranking_and_prompt_steering():
     db.close()
 
 
+@pytest.mark.parametrize("more", [False, True])
+async def test_repeated_selection_id_does_not_count_the_same_lot_twice(more):
+    db, today = _db_with_items(4, 2)
+    with db:
+        first, second, *_ = _item_ids(db)
+        duplicate_ids = [second, second, first]
+        cook = _cook_row(db)
+        source = FakeRecipeSource(([_sourced("Soup", ingredients=["item1"], external_id="soup")], 0))
+        if more:
+            cook.selected_item_ids = json.dumps(duplicate_ids)
+            db.commit()
+            results = await cook_service.run_cook_more(
+                db, cook=cook, profile=FoodProfile(), source=source, today=today,
+            )
+        else:
+            selection = FakeSelectionLLM(canned=(SelectedItems(item_ids=duplicate_ids), 0))
+            results = await run_cook(
+                db, cook=cook, profile=FoodProfile(), selection_llm=selection, source=source, today=today,
+            )
+            assert json.loads(cook.selected_item_ids) == [second, first]
+        assert source.calls[0].criteria.include_ingredients == ["item1", "item0"]
+        assert results[0].expiry_use == 0.5
+
+
+@pytest.mark.parametrize("more", [False, True])
+async def test_shopping_list_reflects_stock_consumed_during_search(more):
+    db, today = _db_with_items(4, 2)
+    with db:
+        ids = _item_ids(db)
+        cook = _cook_row(db)
+        cook.selected_item_ids = json.dumps(ids[:2])
+        db.commit()
+
+        class ChangingSource(FakeRecipeSource):
+            async def search(self, criteria, *, remaining_cost_micros=None):
+                mark_eaten(db, household_id=1, item_id=ids[0], today=today, user_id=1)
+                return [_sourced("Soup", ingredients=["item0", "item1"], external_id="soup")], 0
+
+        source = ChangingSource()
+        if more:
+            results = await cook_service.run_cook_more(
+                db, cook=cook, profile=FoodProfile(), source=source, today=today,
+            )
+        else:
+            results = await run_cook(
+                db, cook=cook, profile=FoodProfile(), source=source, today=today,
+                selection_llm=FakeSelectionLLM(),
+            )
+        assert results[0].shopping_list == ["item0"]
+        assert json.loads(cook.candidates_json or "[]")[0]["shopping_list"] == ["item0"]
+
+
 def test_run_cook_guards_thin_pantry():
     db, today = _db_with_items(MIN_USABLE_ITEMS - 1, 2)
     cook = _cook_row(db)

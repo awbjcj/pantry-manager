@@ -37,11 +37,15 @@ stays in the form.
 | Household | Members, single-use/reusable invitations, join, leave, owner-only member removal and Telegram group binding (also requires group admin rights) | `/household`, `/invite`, `/join`, `/leave`, `/remove`, `/bind` |
 | Account and help | Quota, plans/top-ups, billing details, renewal cancellation, onboarding, help, natural-language requests | `/quota`, `/buy`, `/billing`, `/start`, `/help` and free text |
 
-Household and billing tools are available in hosted mode. The same rules apply
-in the app and the chat, including who can make changes, how much you can use,
-and when you need to confirm. To connect a Telegram group, enter its number.
-You must be a verified group admin, and the bot must have access to the group.
+Household and billing tools are available in hosted mode. **Join a household**
+appears when you have no active membership. Members can leave. Owners can
+remove a member or connect a Telegram group. To connect a group, enter its
+number. You must be a verified group admin, and the bot must have access to the group.
 Use the separate operator bot for service administration.
+
+To remove a member, open **See household members** and copy the number next to
+their role. Paste the full number into **Member ID**. It can differ
+from their Telegram ID.
 
 Choose English, Chinese, French, or Spanish in **Account**. The app and new
 results use the language you save. Receipt cards also switch languages on the
@@ -58,11 +62,22 @@ all four languages and that values like names and dates can still be filled in.
 
 ## Runtime and verification
 
-`GET /api/workspace` returns the current user's cards and progress.
+`GET /api/workspace` returns the current user's cards, progress and
+`availableActions`. The server refreshes this menu using the current membership
+and configured services. The `commands` field lists actions that use the command
+endpoint. Photos and free text use their own request formats.
 `POST /api/workspace/actions` submits a command, a server-issued button, a
 correction reply, or natural-language input. `POST /api/workspace/photo` accepts
 bounded image bytes. All endpoints validate signed Telegram init data; new users
 can only start or redeem an invitation until they have joined a household.
+
+`GET /api/account` and `GET /api/workspace` identify the current membership with
+`membershipVersion`. The Mini App sends that value in `X-Membership-Version`
+when saving settings, starting checkout or cancelling renewal. If the user has
+left and rejoined, even in the same household, the server rejects the stale
+request with HTTP 412. The app reloads the account and discards the old form.
+The server still verifies Telegram identity and current permissions on every
+request, including requests from older clients without the header.
 
 The in-process workspace tracks slow jobs independently of an HTTP request,
 rejects concurrent submissions, and deduplicates request IDs within the workspace.
@@ -97,6 +112,8 @@ npm run test:ui
 Integration tests exercise real SQLite mutations with fake external providers,
 including approval and undo, recipe generation, household isolation, stale-card
 rejection, calendar export, upload limits, and command-catalog coverage.
+Python and Chromium both use [the same input examples](../web/tests/kitchen-examples.json)
+to check forms against command parsers, including signed group IDs and long member IDs.
 Browser tests mock the API and cover navigation, confirmations, draft retention,
 save failures, payment availability, and layouts across all four languages in
 light and dark themes. They start an isolated Vite server on port 5174. Set

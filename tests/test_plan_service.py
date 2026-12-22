@@ -148,6 +148,53 @@ async def test_plan_and_swap_use_learned_food_preferences(seeded_pantry):
 
 
 @pytest.mark.asyncio
+async def test_cook_and_plan_agree_on_the_first_and_replacement_recipes(seeded_pantry):
+    from app.cook import run_cook, run_cook_more
+    from app.models import CookSession
+    from app.plan_service import build_plan, swap_day
+    from tests.fakes import FakeSelectionLLM
+
+    today = date(2026, 7, 9)
+    now = datetime(2026, 7, 9, 12)
+    profile = _profile(exclusions=["peanut"])
+    original = _sourced("Yogurt rice", ingredients=["yogurt", "rice"], external_id="A")
+    ignored = _sourced("Unsafe", ingredients=["peanut oil"], external_id="X", health=100)
+    low = _sourced("Beans", ingredients=["beans"], external_id="C")
+    replacement = _sourced("Chicken", ingredients=["chicken"], external_id="B")
+    first_page = [ignored, low, original]
+    next_page = [original, ignored, replacement]
+    with seeded_pantry() as db:
+        cook = CookSession(
+            household_id=1, chat_id=1, meal_type="dinner", created_at=now,
+            expires_at=now + timedelta(minutes=10),
+            selected_item_ids=json.dumps(list(db.exec(select(PantryItem.id)))),
+        )
+        db.add(cook)
+        db.commit()
+        source = FakeRecipeSource([first_page, next_page])
+        first = await run_cook(
+            db, cook=cook, profile=profile, today=today,
+            selection_llm=FakeSelectionLLM(), source=source,
+        )
+        more = await run_cook_more(db, cook=cook, profile=profile, today=today, source=source)
+        assert [c.external_id for c in first] == ["A", "C"]
+        assert [c.external_id for c in more] == ["B"]
+
+        plan, entries = await build_plan(
+            db, household_id=1, days=1, profile=profile, today=today, chat_id=1,
+            composer=FakeComposer(specs=[DaySpec(day_index=0, feature_items=["yogurt"])]),
+            source=FakeRecipeSource([first_page]), cost_ceiling_micros=1_000_000, created_at=now,
+        )
+        assert ScoredCandidate.model_validate_json(entries[0].recipe_json) == first[0]
+        swapped = await swap_day(
+            db, plan=plan, entry=entries[0], profile=profile, today=today,
+            source=FakeRecipeSource([next_page]), cost_ceiling_micros=1_000_000,
+        )
+        assert swapped is not None
+        assert ScoredCandidate.model_validate_json(swapped.recipe_json) == more[0]
+
+
+@pytest.mark.asyncio
 async def test_build_plan_allocates_sequentially(seeded_pantry):
     from app.plan_service import build_plan
 
@@ -500,7 +547,8 @@ async def test_swap_day_advances_offset_and_dedups(seeded_pantry):
         assert entry.id is not None
 
         fresh_recipe = _sourced("Fresh", ingredients=["chicken"], external_id="B")
-        swap_source = FakeRecipeSource([[fresh_recipe]])
+        # The already shown recipe must be skipped even when listed first.
+        swap_source = FakeRecipeSource([[day0_recipe, fresh_recipe]])
         updated = await swap_day(
             session, plan=plan, entry=entry, profile=_profile(), source=swap_source,
             today=today, cost_ceiling_micros=1_000_000,

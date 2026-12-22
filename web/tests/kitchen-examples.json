@@ -1,0 +1,23 @@
+[
+  { "command": "snooze", "fields": ["1", "1"], "text": "1 1" },
+  { "command": "snooze", "fields": ["#12", "30"], "text": "#12 30" },
+  { "command": "snooze", "fields": ["12", "0"], "text": null },
+  { "command": "snooze", "fields": ["12", "31"], "text": null },
+  { "command": "correct", "fields": ["1", "Use by Friday, after opening"], "text": "1 Use by Friday, after opening" },
+  { "command": "correct", "fields": ["1", "   "], "text": null },
+  { "command": "ate", "fields": ["1e2"], "text": null },
+  { "command": "plan_current", "fields": [], "text": "" },
+  { "command": "plan", "fields": ["3"], "text": "3", "confirm": true },
+  { "command": "plan", "fields": ["7"], "text": "7", "confirm": true },
+  { "command": "plan", "fields": ["2"], "text": null },
+  { "command": "plan", "fields": ["8"], "text": null },
+  { "command": "plan", "fields": ["5e0"], "text": null },
+  { "command": "digest_at", "fields": ["0"], "text": "0" },
+  { "command": "digest_at", "fields": ["23"], "text": "23" },
+  { "command": "digest_at", "fields": ["24"], "text": null },
+  { "command": "bind", "fields": ["-100123"], "text": "-100123", "confirm": true },
+  { "command": "bind", "fields": ["-9223372036854775809"], "text": null },
+  { "command": "remove", "fields": ["2305843009213693959"], "text": "2305843009213693959", "confirm": true },
+  { "command": "remove", "fields": ["9223372036854775807"], "text": "9223372036854775807", "confirm": true },
+  { "command": "remove", "fields": ["9223372036854775808"], "text": null }
+]

@@ -128,6 +128,7 @@ async def test_account_api_uses_signed_identity_and_canonical_billing_data(web_s
             "/api/account", headers={"Authorization": _auth(42)}
         )
         assert response.status == 200
+        assert response.headers["Cache-Control"] == "no-store"
         body = await response.json()
         assert body["user"]["name"] == "Alex Chen"
         assert body["household"]["name"] == "The Chen kitchen"
@@ -135,6 +136,36 @@ async def test_account_api_uses_signed_identity_and_canonical_billing_data(web_s
         assert datetime.fromisoformat(body["plan"]["periodEnd"]).tzinfo == UTC
         assert body["plans"][1]["code"] == "family_monthly"
         assert body["hostedFeaturesEnabled"] is True
+
+
+@pytest.mark.parametrize("method,path", [
+    ("PATCH", "/api/account"), ("POST", "/api/checkout"), ("POST", "/api/subscription/cancel"),
+])
+async def test_old_account_form_cannot_modify_a_new_membership(web_state, method, path):
+    sessions, payments, app = web_state
+    headers = {"Authorization": _auth(42)}
+    async with TestClient(TestServer(app)) as client:
+        account = await (await client.get("/api/account", headers=headers)).json()
+        workspace = await (await client.get("/api/workspace", headers=headers)).json()
+        version = account["membershipVersion"]
+        assert version and workspace["membershipVersion"] == version
+        # Leaving and rejoining the same household must invalidate open forms too.
+        with sessions() as session:
+            session.get(User, 42).membership_generation += 1
+            session.commit()
+        response = await client.request(
+            method, path, headers={**headers, "X-Membership-Version": version},
+            json={
+                "householdName": "Old draft", "timeZone": "UTC", "digestHour": 10,
+                "language": "fr", "provider": "openai", "sku": "family_monthly",
+            },
+        )
+        assert response.status == 412
+        current = await (await client.get("/api/account", headers=headers)).json()
+        assert current["membershipVersion"] != version
+        assert current["household"]["name"] == "The Chen kitchen"
+        assert current["user"]["language"] == "en"
+        assert not payments.checkouts and not payments.cancellations
 
 
 @pytest.mark.asyncio
@@ -300,8 +331,12 @@ async def test_account_update_validates_persists_and_reschedules(web_state, tmp_
         "provider": "openai",
     }
     async with TestClient(TestServer(app)) as client:
+        headers = {"Authorization": _auth(42)}
+        account = await (await client.get("/api/account", headers=headers)).json()
         response = await client.patch(
-            "/api/account", headers={"Authorization": _auth(42)}, json=payload
+            "/api/account",
+            headers={**headers, "X-Membership-Version": account["membershipVersion"]},
+            json=payload,
         )
         assert response.status == 200
     with sessions() as session:
@@ -374,6 +409,25 @@ async def test_account_rejects_invalid_preferences_without_partial_updates(
     with sessions() as session:
         household = session.get(Household, 1)
         assert household is not None and household.name == "The Chen kitchen"
+
+
+async def test_checkout_does_not_return_an_invoice_after_membership_changes(web_state, monkeypatch):
+    sessions, payments, app = web_state
+    original = payments.create_checkout
+
+    async def switch(**kwargs):
+        with sessions() as session:
+            session.get(User, 42).membership_generation += 1
+            session.commit()
+        return await original(**kwargs)
+
+    monkeypatch.setattr(payments, "create_checkout", switch)
+    async with TestClient(TestServer(app)) as client:
+        response = await client.post(
+            "/api/checkout", headers={"Authorization": _auth(42)}, json={"sku": "family_monthly"}
+        )
+        assert response.status == 401
+        assert "invoiceUrl" not in await response.json()
 
 
 async def test_expired_family_can_resubscribe_but_cannot_cancel_without_account_read(web_state):
