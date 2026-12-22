@@ -114,9 +114,19 @@ jobs:
           AUDIT_REQUIREMENTS: ${{ runner.temp }}/requirements-audit.txt
 
       - name: Audit locked runtime dependencies
-        run: >-
-          uv run pip-audit
-          --requirement "$AUDIT_REQUIREMENTS"
-          --strict --progress-spinner off
+        shell: bash
+        run: |
+          set -euo pipefail
+          exceptions=()
+          # Receipt decoding uses Image.open for JPEG, PNG and WebP. It does
+          # not use the ImageMath operations covered by GHSA-rr9w-vmjp-9cg9.
+          today="$(date -u +%F)"
+          pillow_pin="$(awk 'tolower($0) ~ /^pillow==/ {print}' "$AUDIT_REQUIREMENTS")"
+          if [[ "$today" < 2027-01-05 && "$pillow_pin" == "pillow==13.0.0" ]]; then
+            echo "::warning::Temporary exception for Pillow 13.0.0 CVE-2026-137940 expires 2027-01-05 UTC"
+            exceptions+=(--ignore-vuln CVE-2026-137940)
+          fi
+          uv run pip-audit --requirement "$AUDIT_REQUIREMENTS" \
+            --strict --progress-spinner off "${exceptions[@]}"
         env:
           AUDIT_REQUIREMENTS: ${{ runner.temp }}/requirements-audit.txt
