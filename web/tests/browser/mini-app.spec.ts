@@ -1,8 +1,12 @@
 import { expect, test, type Page } from '@playwright/test'
 import type { WorkspaceState } from '../../src/types'
+import { w, type WorkspaceKey } from '../../src/workspace-copy'
+import catalog from '../../../app/kitchen_commands.json' with { type: 'json' }
+import examples from '../kitchen-examples.json' with { type: 'json' }
 
 async function mockKitchen(page: Page, options: { language?: string; hosted?: boolean; billing?: boolean; tier?: string; role?: string; name?: string; householdName?: string } = {}) {
   const account = {
+    membershipVersion: 'first',
     user: { telegramId: 1, name: options.name ?? 'Alex Chen', role: options.role ?? 'owner', language: options.language ?? 'en', timeZone: 'America/New_York', digestHour: 8, provider: 'gemini' },
     household: { name: options.householdName ?? 'The Chen kitchen', members: 2, seatCap: 2 },
     plan: { tier: options.tier ?? 'free', status: 'active', periodEnd: '2026-11-01T08:00:00', renews: true, canManage: true },
@@ -15,7 +19,11 @@ async function mockKitchen(page: Page, options: { language?: string; hosted?: bo
     ],
     availableProviders: ['gemini', 'openai'], billingEnabled: options.billing ?? true, hostedFeaturesEnabled: options.hosted ?? true,
   }
-  const state: WorkspaceState = { id: 'preview', busy: false, cards: [], notices: [], error: null, registered: true, hostedFeaturesEnabled: account.hostedFeaturesEnabled }
+  const audiences = account.hostedFeaturesEnabled ? ['any', 'hosted', account.user.role] : ['any']
+  const availableActions = Object.entries(catalog.actions)
+    .filter(([name, spec]) => (!('audience' in spec) || audiences.includes(spec.audience)) && (name !== 'buy' || account.billingEnabled))
+    .map(([name]) => name)
+  const state: WorkspaceState = { id: 'preview', busy: false, cards: [], notices: [], error: null, registered: true, hostedFeaturesEnabled: account.hostedFeaturesEnabled, availableActions }
   const actions: Record<string, unknown>[] = []
   await page.route('https://telegram.org/**', route => route.fulfill({ body: '' }))
   await page.route('**/api/**', async route => {
@@ -31,9 +39,11 @@ async function mockKitchen(page: Page, options: { language?: string; hosted?: bo
       const body = route.request().postDataJSON()
       actions.push(body)
       state.cards.push({ id: state.cards.length + 1, text: `Result for ${body.command}: food #12`, buttons: [], reply: false, document: null })
-      await route.fulfill({ json: state })
+      // The acknowledgement only includes the workspace snapshot. GET owns the menu.
+      const { id, busy, cards, notices, error } = state
+      await route.fulfill({ status: 202, json: { id, busy, cards, notices, error } })
     } else if (path === '/api/workspace') {
-      await route.fulfill({ json: state })
+      await route.fulfill({ json: state.registered ? state : { ...state, availableActions: ['join', 'start'] } })
     } else {
       await route.fulfill({ status: 404, json: { error: 'Unknown test endpoint' } })
     }
@@ -188,8 +198,31 @@ test('busy jobs disable action controls and completion moves focus to activity',
   await expect.poll(() => accountReads).toBe(1)
 })
 
+test('leaving during submission still refreshes the account on return to Kitchen', async ({ page }) => {
+  const { account, state } = await mockKitchen(page)
+  await openKitchen(page)
+  let release!: () => void
+  const pending = new Promise<void>(resolve => { release = resolve })
+  await page.route('**/api/workspace/actions', async route => {
+    await pending
+    await route.fulfill({ json: { ...state, busy: true } })
+  })
+  const started = page.waitForRequest('**/api/workspace/actions')
+  await page.locator('.workspace-submit').click()
+  await started
+  const nav = page.getByRole('navigation')
+  await nav.getByRole('button', { name: 'Home', exact: true }).click()
+  const accepted = page.waitForResponse('**/api/workspace/actions')
+  release()
+  await (await accepted).finished()
+  account.household.members = 1
+  await openKitchen(page)
+  await nav.getByRole('button', { name: 'Home', exact: true }).click()
+  await expect(page.getByText('1 household member', { exact: true })).toBeVisible()
+})
+
 test('losing household membership clears the prior account and allows joining again', async ({ page }) => {
-  const { state } = await mockKitchen(page, { role: 'member' })
+  const { state, actions } = await mockKitchen(page, { role: 'member' })
   await openKitchen(page)
   state.registered = false
   await page.route('**/api/account', route => state.registered ? route.fallback() : route.fulfill({ status: 401, json: {} }))
@@ -197,6 +230,12 @@ test('losing household membership clears the prior account and allows joining ag
   await expect(page.getByText('Set up your own pantry or use an invite to join a household.')).toBeVisible()
   await expect(page.getByRole('navigation')).toHaveCount(0)
   await expect(page.getByRole('button', { name: 'Account · Alex Chen' })).toHaveCount(0)
+  await page.locator('.workspace-categories').getByRole('button', { name: 'Household' }).click()
+  await expect(page.locator('.workspace-feature-picker button')).toHaveText(['Join a household'])
+  await page.getByLabel('Invite code').fill('  sample-code  ')
+  await page.locator('.workspace-submit').click()
+  await expect(page.getByText('Result for join: food #12')).toBeVisible()
+  expect(actions).toMatchObject([{ kind: 'command', command: 'join', text: 'sample-code' }])
   state.registered = true
   await page.getByRole('button', { name: 'Refresh', exact: true }).click()
   await expect(page.getByRole('navigation')).toBeVisible()
@@ -220,6 +259,73 @@ test('changing households without an intervening logout resets pending changes a
   expect(actions).toHaveLength(0)
   await page.getByRole('navigation').getByRole('button', { name: 'Home' }).click()
   await expect(page.getByText('New pantry')).toBeVisible()
+})
+
+test('the first Kitchen visit detects a household change since opening Home', async ({ page }) => {
+  const { account, state } = await mockKitchen(page)
+  account.membershipVersion = 'second'
+  account.household.name = 'Current household'
+  account.user.role = 'member'
+  state.membershipVersion = 'second'
+  await openKitchen(page)
+  const nav = page.getByRole('navigation')
+  await nav.getByRole('button', { name: 'Account', exact: true }).click()
+  await expect(page.getByLabel('Household name')).toHaveValue('Current household')
+  await expect(page.getByLabel('Household name')).toBeDisabled()
+})
+
+test('a failed household switch hides the old account and can be retried', async ({ page }) => {
+  const { state, account } = await mockKitchen(page)
+  await openKitchen(page)
+  account.household.name = 'New pantry'
+  account.user.role = 'member'
+  state.id = 'different-household'
+  await page.route('**/api/account', route => route.fulfill({ status: 503, json: {} }), { times: 1 })
+  await page.getByRole('button', { name: 'Refresh', exact: true }).click()
+  await expect(page.getByText('Your account did not load. Try again.')).toBeVisible()
+  await expect(page.getByRole('navigation')).toHaveCount(0)
+  await page.getByRole('button', { name: 'Refresh', exact: true }).click()
+  await page.getByRole('navigation').getByRole('button', { name: 'Account' }).click()
+  await expect(page.getByLabel('Household name')).toHaveValue('New pantry')
+  await expect(page.getByLabel('Household name')).toBeDisabled()
+})
+
+test('losing workspace access clears private results and disables stale actions', async ({ page }) => {
+  const { state } = await mockKitchen(page)
+  state.cards.push({ id: 1, text: 'Previous private result', buttons: [], reply: false, document: null })
+  await openKitchen(page)
+  await expect(page.getByText('Previous private result')).toBeVisible()
+  await page.route('**/api/workspace', route => route.fulfill({ status: 401, json: {} }))
+  await page.getByRole('button', { name: 'Refresh', exact: true }).click()
+  await expect(page.getByRole('alert')).toContainText('We couldn’t check your access')
+  await expect(page.getByText('Previous private result')).toHaveCount(0)
+  await expect(page.getByRole('navigation')).toHaveCount(0)
+  await expect(page.locator('.workspace-submit')).toBeDisabled()
+})
+
+test('an older account read cannot overwrite a successfully saved household name', async ({ page }) => {
+  const { account } = await mockKitchen(page)
+  await openKitchen(page)
+  const before = structuredClone(account)
+  let release!: () => void
+  const pending = new Promise<void>(resolve => { release = resolve })
+  await page.route('**/api/account', async route => {
+    await pending
+    await route.fulfill({ json: before })
+  }, { times: 1 })
+  const started = page.waitForRequest('**/api/account')
+  await page.locator('.workspace-submit').click()
+  await started
+  const nav = page.getByRole('navigation')
+  await nav.getByRole('button', { name: 'Account' }).click()
+  await page.getByLabel('Household name').fill('Fresh kitchen')
+  await page.getByRole('button', { name: 'Save changes' }).click()
+  await expect(page.getByText('Changes saved')).toBeVisible()
+  const response = page.waitForResponse('**/api/account')
+  release()
+  await (await response).finished()
+  await nav.getByRole('button', { name: 'Home' }).click()
+  await expect(page.getByText('Fresh kitchen')).toBeVisible()
 })
 
 test('a delayed refresh cannot overwrite an action result', async ({ page }) => {
@@ -282,6 +388,35 @@ test('account edits can be discarded and fields are locked until a save finishes
   await expect(page.getByLabel('Household name')).toHaveValue('New kitchen')
 })
 
+test('an outdated account form is discarded before showing the current household', async ({ page }) => {
+  const { account } = await mockKitchen(page)
+  await page.getByRole('button', { name: 'Account · Alex Chen' }).click()
+  await page.getByLabel('Household name').fill('Pending rename')
+  account.membershipVersion = 'second'
+  account.household.name = 'Current household'
+  account.user.role = 'member'
+  await page.route('**/api/account', route => route.request().method() === 'PATCH'
+    ? route.fulfill({ status: 412, json: { error: 'membership changed' } })
+    : route.fallback())
+  const patch = page.waitForRequest(request => request.method() === 'PATCH')
+  await page.getByRole('button', { name: 'Save changes' }).click()
+  expect((await patch).headers()['x-membership-version']).toBe('first')
+  await expect(page.getByLabel('Household name')).toHaveValue('Current household')
+  await expect(page.getByLabel('Household name')).toBeDisabled()
+  await expect(page.getByText('Changes saved')).toHaveCount(0)
+})
+
+test('revoked access during a save clears private account data', async ({ page }) => {
+  const { state } = await mockKitchen(page)
+  await page.getByRole('button', { name: 'Account · Alex Chen' }).click()
+  await page.getByLabel('Household name').fill('Pending rename')
+  state.registered = false
+  await page.route('**/api/account', route => route.fulfill({ status: 401, json: {} }))
+  await page.getByRole('button', { name: 'Save changes' }).click()
+  await expect(page.getByText('Set up your own pantry or use an invite to join a household.')).toBeVisible()
+  await expect(page.getByRole('navigation')).toHaveCount(0)
+})
+
 test('failed saves keep the draft and announce the error', async ({ page }) => {
   await mockKitchen(page)
   await page.getByRole('navigation').getByRole('button', { name: 'Account', exact: true }).click()
@@ -334,6 +469,20 @@ test('payment availability disables purchases while an existing Family plan can 
   await expect(page.getByRole('button', { name: 'Manage plan' })).toBeFocused()
 })
 
+test('a subscription cancellation uses the membership that opened the plan', async ({ page }) => {
+  const { account } = await mockKitchen(page, { tier: 'family' })
+  await page.getByRole('navigation').getByRole('button', { name: 'Plans' }).click()
+  await page.getByRole('button', { name: 'Manage plan' }).click()
+  account.membershipVersion = 'second'
+  account.plan.tier = 'free'
+  await page.route('**/api/subscription/cancel', route => route.fulfill({ status: 412, json: {} }))
+  const cancellation = page.waitForRequest('**/api/subscription/cancel')
+  await page.getByRole('button', { name: 'Cancel renewal' }).click()
+  expect((await cancellation).headers()['x-membership-version']).toBe('first')
+  await expect(page.getByRole('dialog')).toHaveCount(0)
+  await expect(page.getByRole('button', { name: 'Get Family plan' })).toBeVisible()
+})
+
 test('a failed account load can be retried and navigation announces the next heading', async ({ page }) => {
   await mockKitchen(page)
   let offline = true
@@ -348,6 +497,37 @@ test('a failed account load can be retried and navigation announces the next hea
   await expect(page.getByRole('heading', { name: 'Kitchen', exact: true })).toBeFocused()
 })
 
+test('an HTML error page with status 200 leads to a retryable account error', async ({ page }) => {
+  await mockKitchen(page)
+  await page.route('**/api/account', route => route.fulfill({ contentType: 'text/html', body: '<h1>Temporary error</h1>' }))
+  await page.reload()
+  await expect(page.getByRole('heading', { name: 'Your account did not load. Try again.' })).toBeVisible()
+  await expect(page.getByRole('button', { name: 'Refresh' })).toBeEnabled()
+})
+
+test('checkout uses the current membership and refreshes the plan after payment', async ({ page }) => {
+  const { account } = await mockKitchen(page)
+  await page.evaluate(() => {
+    Object.assign(window, { Telegram: { WebApp: {
+      initData: 'test',
+      openInvoice(url: string, done: (status: string) => void) {
+        if (url === 'https://t.me/test-invoice') done('paid')
+      },
+    } } })
+  })
+  await page.route('**/api/checkout', route => {
+    account.plan.tier = 'family'
+    return route.fulfill({ json: { invoiceUrl: 'https://t.me/test-invoice' } })
+  })
+  await page.getByRole('navigation').getByRole('button', { name: 'Plans' }).click()
+  const checkout = page.waitForRequest('**/api/checkout')
+  await page.getByRole('button', { name: 'Get Family plan' }).click()
+  const request = await checkout
+  expect(request.headers()['x-membership-version']).toBe('first')
+  expect(request.postDataJSON()).toEqual({ sku: 'family_monthly' })
+  await expect(page.getByRole('button', { name: 'Manage plan' })).toBeVisible()
+})
+
 test('checkout outside Telegram explains how to pay and keeps the actual plan', async ({ page }) => {
   await mockKitchen(page)
   await page.getByRole('navigation').getByRole('button', { name: 'Plans', exact: true }).click()
@@ -359,12 +539,68 @@ test('checkout outside Telegram explains how to pay and keeps the actual plan', 
 })
 
 for (const role of ['owner', 'member']) {
-  test(`group binding visibility for a hosted ${role}`, async ({ page }) => {
+  test(`household actions for a hosted ${role}`, async ({ page }) => {
     await mockKitchen(page, { role })
     await openKitchen(page)
     await page.getByRole('group', { name: 'Kitchen categories' }).getByRole('button', { name: 'Household', exact: true }).click()
-    const bind = page.getByRole('button', { name: 'Connect a Telegram group', exact: true })
-    await expect(bind).toHaveCount(role === 'owner' ? 1 : 0)
+    await page.getByRole('button', { name: 'More actions', exact: true }).click()
+    const action = (name: string) => page.locator('.workspace-feature-picker').getByRole('button', { name, exact: true })
+    await expect(action('Connect a Telegram group')).toHaveCount(role === 'owner' ? 1 : 0)
+    await expect(action('Remove someone')).toHaveCount(role === 'owner' ? 1 : 0)
+    await expect(action('Leave household')).toHaveCount(role === 'member' ? 1 : 0)
+    await expect(action('Join a household')).toHaveCount(0)
+  })
+}
+
+test('an owner losing authority during confirmation cannot submit the old draft', async ({ page }) => {
+  const { state, actions } = await mockKitchen(page)
+  await openKitchen(page)
+  await page.getByRole('group', { name: 'Kitchen categories' }).getByRole('button', { name: 'Household' }).click()
+  await page.getByRole('button', { name: 'More actions' }).click()
+  await page.getByRole('button', { name: 'Remove someone' }).click()
+  await page.getByLabel('Member ID', { exact: true }).fill('42')
+  await page.locator('.workspace-submit').click()
+  await expect(page.locator('.workspace-confirm')).toBeVisible()
+  state.availableActions = ['pantry', 'household', 'leave', 'start']
+  await page.getByRole('button', { name: 'Refresh', exact: true }).click()
+  await expect(page.locator('.workspace-submit')).toHaveText('Open pantry')
+  await expect(page.locator('.workspace-confirm')).toHaveCount(0)
+  await page.locator('.workspace-submit').click()
+  await expect(page.getByText('Result for pantry: food #12')).toBeVisible()
+  expect(actions).toMatchObject([{ kind: 'command', command: 'pantry', text: '' }])
+})
+
+for (const command of new Set(examples.map(example => example.command))) {
+  test(`Kitchen form and chat parser agree on ${command}`, async ({ page }) => {
+    const { actions } = await mockKitchen(page)
+    await openKitchen(page)
+    const group = catalog.actions[command as keyof typeof catalog.actions].group as WorkspaceKey
+    await page.locator('.workspace-categories').getByRole('button', { name: w('en', group), exact: true }).click()
+    const action = page.locator('.workspace-feature-picker').getByRole('button', { name: w('en', command as WorkspaceKey), exact: true })
+    if (!await action.isVisible()) await page.getByRole('button', { name: 'More actions', exact: true }).click()
+    await action.click()
+    const fields = page.locator('.workspace-fields :is(input, textarea)')
+    const submit = page.locator('.workspace-submit')
+    let submitted = 0
+    for (const example of examples.filter(item => item.command === command)) {
+      await expect(fields).toHaveCount(example.fields.length)
+      for (const [index, value] of example.fields.entries()) await fields.nth(index).fill(value)
+      await submit.click()
+      if (example.text === null) {
+        await expect(page.locator('.workspace-fields :invalid, .workspace-controls .workspace-error').first()).toBeVisible()
+        await expect(page.locator('.workspace-confirm')).toHaveCount(0)
+        expect(actions).toHaveLength(submitted)
+        continue
+      }
+      if (example.confirm) {
+        await expect(page.locator('.workspace-confirm')).toContainText(example.text)
+        expect(actions).toHaveLength(submitted)
+        await submit.click()
+      }
+      await expect.poll(() => actions.length).toBe(++submitted)
+      expect(actions.at(-1)).toMatchObject({ kind: 'command', command, text: example.text })
+      await expect(submit).toBeEnabled()
+    }
   })
 }
 
@@ -492,3 +728,69 @@ for (const language of ['en', 'zh', 'fr', 'es']) {
     }
   })
 }
+
+test('an incomplete Kitchen response leaves the user a working retry button', async ({ page }) => {
+  await mockKitchen(page)
+  let incomplete = true
+  await page.route('**/api/workspace', route => incomplete ? route.fulfill({ json: {} }) : route.fallback())
+  await page.getByRole('navigation').getByRole('button', { name: 'Kitchen', exact: true }).click()
+  await expect(page.getByRole('alert')).toContainText('The connection dropped')
+  await expect(page.locator('.workspace-submit')).toBeDisabled()
+  incomplete = false
+  await page.getByRole('button', { name: 'Refresh', exact: true }).click()
+  await expect(page.locator('.workspace-submit')).toBeEnabled()
+  await expect(page.getByRole('alert')).toHaveCount(0)
+})
+
+test('a successful account refresh clears a previous connection warning', async ({ page }) => {
+  await mockKitchen(page)
+  await openKitchen(page)
+  let offline = true
+  await page.route('**/api/account', route => offline ? route.fulfill({ status: 503, json: {} }) : route.fallback())
+  const refresh = page.getByRole('button', { name: 'Refresh', exact: true })
+  await refresh.click()
+  await expect(page.getByRole('alert')).toContainText('Your account did not load')
+  offline = false
+  await refresh.click()
+  await expect(page.getByRole('alert')).toHaveCount(0)
+})
+
+test('an account draft keeps newer server settings for fields the user has not edited', async ({ page }) => {
+  const { account } = await mockKitchen(page)
+  await openKitchen(page)
+  let release!: () => void
+  const pending = new Promise<void>(resolve => { release = resolve })
+  await page.route('**/api/account', async route => {
+    await pending
+    await route.fulfill({ json: account })
+  }, { times: 1 })
+  const started = page.waitForRequest('**/api/account')
+  await page.locator('.workspace-submit').click()
+  await started
+  await page.getByRole('navigation').getByRole('button', { name: 'Account', exact: true }).click()
+  const name = page.getByLabel('Household name')
+  await name.fill('Draft name')
+  account.user.digestHour = 12
+  release()
+  await expect(page.getByRole('combobox', { name: 'Reminder time' })).toHaveValue('12')
+  await expect(name).toHaveValue('Draft name')
+  await page.getByRole('button', { name: 'Save changes' }).click()
+  await expect(page.getByText('Changes saved')).toBeVisible()
+  expect(account.user.digestHour).toBe(12)
+})
+
+test('Remove someone uses the exact member ID from the household list', async ({ page }) => {
+  const { actions } = await mockKitchen(page)
+  await openKitchen(page)
+  await page.getByRole('group', { name: 'Kitchen categories' }).getByRole('button', { name: 'Household', exact: true }).click()
+  await page.getByRole('button', { name: 'More actions', exact: true }).click()
+  await page.getByRole('button', { name: 'Remove someone', exact: true }).click()
+  const memberId = '2305843009213693959'
+  await page.getByLabel('Member ID', { exact: true }).fill(memberId, { timeout: 5000 })
+  await page.locator('.workspace-submit').click()
+  await expect(page.locator('.workspace-confirm')).toContainText(memberId)
+  expect(actions).toHaveLength(0)
+  await page.locator('.workspace-submit').click()
+  await expect(page.getByText('Result for remove: food #12')).toBeVisible()
+  expect(actions).toMatchObject([{ kind: 'command', command: 'remove', text: memberId }])
+})

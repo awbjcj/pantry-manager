@@ -26,8 +26,10 @@ from app.cook.models import (
     RecipeIngredient,
     ScoredCandidate,
 )
+from app.cook.ranking import RecipeRanking
 from app.cook.service import NotEnoughItems, run_cook, run_cook_more
 from app.cook.session_service import (
+    CookSearch,
     create_cook_session,
     load_cook_session,
     mark_status,
@@ -36,9 +38,11 @@ from app.cook.session_service import (
 )
 
 __all__ = [
+    "CookSearch",
     "NotEnoughItems",
     "RecipeCandidate",
     "RecipeIngredient",
+    "RecipeRanking",
     "ScoredCandidate",
     "create_cook_session",
     "list_saved",

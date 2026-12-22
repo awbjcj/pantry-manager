@@ -7,7 +7,7 @@ import json
 import logging
 from collections.abc import Callable
 from contextlib import contextmanager
-from datetime import UTC, date, datetime, timedelta
+from datetime import UTC, datetime, timedelta
 from zoneinfo import ZoneInfo
 
 import httpx
@@ -15,7 +15,7 @@ from aiogram import Bot
 from aiogram.exceptions import TelegramAPIError
 from aiogram.types import Message
 from sqlalchemy import event as sa_event
-from sqlmodel import Session, col, select
+from sqlmodel import col, select
 
 from app.application.context import ActionContext, CommandContext, Document, Keyboard
 from app.callback_dispatch import apply
@@ -78,18 +78,6 @@ log = logging.getLogger(__name__)
 
 def _digest_destination(destination: NotificationDestination | None, user_id: int | None) -> bool:
     return destination is not None and destination.opted_in and destination.user_id == user_id
-
-
-def _digest_due_date(session: Session, user: User, now: datetime) -> date | None:
-    local = now.astimezone(ZoneInfo(user.tz))
-    today = local.date()
-    if (
-        local.hour < user.digest_hour
-        or (user.last_digest_date is not None and user.last_digest_date >= today)
-        or session.get(DigestRun, (user.id, today)) is not None
-    ):
-        return None
-    return today
 
 
 def address_ref(row: MessagingAddress) -> ConversationRef:
@@ -1121,9 +1109,7 @@ class MessagingRuntime:
             session.commit()
 
     async def prepare_digests(self):
-        from app import views
-        from app.pantry_service import list_digest_due
-        from app.renderer import build_digest_keyboard
+        from app.application.digest import prepare_daily_digest
 
         with self.session_factory() as session:
             destinations = session.exec(
@@ -1139,54 +1125,34 @@ class MessagingRuntime:
                 user = session.get(User, destination.user_id)
                 if user is None or user.banned or not user.membership_active:
                     continue
-                today = _digest_due_date(session, user, self.now())
-                if today is None:
-                    continue
-                items = list_digest_due(
-                    session, household_id=user.household_id, today=today
+                destination_id = destination.id
+                digest = await prepare_daily_digest(
+                    session, user=user, now_provider=lambda tz: self.now().astimezone(ZoneInfo(tz)),
+                    translation_llm=self.clients.translation,
                 )
+                if digest is None:
+                    continue
+                # Translation may have yielded to an opt-out or destination change.
+                current = session.get(NotificationDestination, destination_id, populate_existing=True)
+                if current is None or not _digest_destination(current, user.id):
+                    continue
+                today, view = digest.today, digest.view
                 run = DigestRun(
                     user_id=user.id,
                     local_date=today,
-                    status="silent" if not items else "prepared",
+                    status="silent" if view is None else "prepared",
                 )
-                if items:
-                    # Translation can await a provider and commit its own cache.
-                    # Keep the run out of that transaction until delivery is ready.
-                    stamp = AuthorizationStamp.from_user(user)
-                    view = await views.digest(
-                        session,
-                        items,
-                        user=user,
-                        today=today,
-                        translation_llm=self.clients.translation,
-                    )
-                    user = stamped_user(session, stamp)
-                    session.refresh(destination)
-                    if (
-                        user is None
-                        or not _digest_destination(destination, user.id)
-                        or _digest_due_date(session, user, self.now()) != today
-                    ):
-                        continue
+                if view is not None:
                     conversation = ConversationRef(
-                        connection_id=destination.connection_id,
-                        external_conversation_id=destination.external_conversation_id,
+                        connection_id=current.connection_id,
+                        external_conversation_id=current.external_conversation_id,
                     )
                     content = present(
                         session,
                         user=user,
                         conversation=conversation,
                         text=view.text,
-                        actions=Keyboard(
-                            build_digest_keyboard(
-                                view.rendered_items,
-                                has_more=view.has_more,
-                                today=today,
-                                lang=user.lang,
-                                names=view.names,
-                            )
-                        ),
+                        actions=Keyboard(digest.keyboard),
                         now=self.now(),
                     )
                     delivery = enqueue(
@@ -1196,7 +1162,7 @@ class MessagingRuntime:
                             conversation=conversation,
                             content=DigestNotice(
                                 localized_message=content,
-                                due_count=len(items),
+                                due_count=view.total_count,
                                 language=user.lang,
                             ),
                         ),

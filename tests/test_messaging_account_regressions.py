@@ -17,6 +17,7 @@ from app.models import (
     MessagingConnection,
     MessagingOutbox,
     NotificationDestination,
+    Subscription,
     User,
 )
 from app.scheduler import schedule_user_digest
@@ -155,6 +156,113 @@ async def test_inactive_telegram_identity_rejoins_without_losing_preferences(
             7,
         )
         assert len(session.exec(select(User)).all()) == 2
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("reason", ["expires_now", "exhausted", "full"])
+@pytest.mark.parametrize("command", ["join", "start"])
+async def test_managed_invite_rejections_preserve_membership_and_uses(
+    state, invitation, command, reason,
+):
+    owner, token = invitation
+    with state.session_factory() as session:
+        invite = session.exec(select(HouseholdInvite)).one()
+        if reason == "expires_now":
+            invite.expires_at = NOW.replace(tzinfo=None)
+        elif reason == "exhausted":
+            invite.uses = 1
+        else:
+            sub = session.get(Subscription, owner.household_id)
+            assert sub is not None
+            sub.seat_cap = 1
+        previous_uses = invite.uses
+        session.commit()
+    incoming = event(f"{command} {token}", user="U2", channel="D2")
+    await state.process(incoming, operation="reject")
+    with state.session_factory() as session:
+        assert find_user(session, incoming.actor) is None
+        assert len(session.exec(select(User)).all()) == 1
+        assert session.exec(select(HouseholdInvite)).one().uses == previous_uses
+        assert len(session.exec(select(MessagingOutbox)).all()) == 1
+
+
+@pytest.mark.asyncio
+async def test_join_rechecks_a_disabled_connection_before_spending_invite(state, invitation):
+    from app.application.messaging_commands import run_identity_command
+
+    _, token = invitation
+    attempt = event(f"join {token}", user="U2", channel="D2")
+    with state.session_factory() as session:
+        cached = session.get(MessagingConnection, "s")
+        assert cached and cached.enabled
+        with state.session_factory() as other:
+            connection = other.get(MessagingConnection, "s")
+            assert connection is not None
+            connection.enabled = False
+            other.commit()
+        await run_identity_command(state, session, attempt, operation="disabled")
+    with state.session_factory() as session:
+        assert find_user(session, attempt.actor) is None
+        assert session.exec(select(HouseholdInvite)).one().uses == 0
+
+
+@pytest.mark.asyncio
+async def test_managed_destination_conflict_rolls_back_join_and_invite_use(state, invitation):
+    owner, token = invitation
+    with state.session_factory() as session:
+        session.add(NotificationDestination(
+            user_id=owner.id, connection_id="s", external_conversation_id="D1",
+        ))
+        session.commit()
+
+    attempt = event(f"join {token}", user="U2", channel="D1")
+    await state.process(attempt, operation="wrong-destination")
+    with state.session_factory() as session:
+        assert find_user(session, attempt.actor) is None
+        assert len(session.exec(select(User)).all()) == 1
+        assert session.exec(select(HouseholdInvite)).one().uses == 0
+        assert session.exec(select(NotificationDestination)).one().user_id == owner.id
+        assert len(session.exec(select(MessagingOutbox)).all()) == 1
+
+    await state.process(event(f"join {token}", user="U2", channel="D2"), operation="retry")
+    with state.session_factory() as session:
+        joined = find_user(session, attempt.actor)
+        assert joined and joined.household_id == owner.household_id and joined.telegram_id is None
+        invite = session.exec(select(HouseholdInvite)).one()
+        assert invite.uses == 1 and invite.redeemed_by == joined.id
+        assert len(session.exec(select(MessagingOutbox)).all()) == 2
+
+
+@pytest.mark.asyncio
+async def test_managed_join_can_retry_when_queuing_the_reply_fails(state, invitation, monkeypatch):
+    from app.application import messaging_commands
+
+    owner, token = invitation
+    incoming = event(f"join {token}", user="U2", channel="D2")
+    enqueue = messaging_commands.enqueue
+
+    def fail_after_flush(*args, **kwargs):
+        enqueue(*args, **kwargs)
+        raise RuntimeError("outbox unavailable")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(messaging_commands, "enqueue", fail_after_flush)
+        with pytest.raises(RuntimeError, match="outbox unavailable"):
+            await state.process(incoming, operation="join")
+    with state.session_factory() as session:
+        assert find_user(session, incoming.actor) is None
+        assert session.exec(select(HouseholdInvite)).one().uses == 0
+        assert not session.exec(select(MessagingOutbox)).all()
+        assert not session.exec(select(NotificationDestination).where(
+            NotificationDestination.external_conversation_id == "D2"
+        )).all()
+
+    await state.process(incoming, operation="join")
+    with state.session_factory() as session:
+        user = find_user(session, incoming.actor)
+        assert user is not None and user.household_id == owner.household_id
+        assert session.exec(select(HouseholdInvite)).one().uses == 1
+        assert session.exec(select(MessagingOutbox)).one().user_id == user.id
 
 
 @pytest.mark.asyncio

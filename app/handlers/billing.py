@@ -12,7 +12,7 @@ from app.billing.entitlement import (
     apply_topup,
     effective_tier,
     get_or_create_subscription,
-    has_active_paid_subscription,
+    purchase_conflict,
     roll_period_if_due,
     utc_naive,
 )
@@ -51,6 +51,7 @@ async def handle_quota(
         now = now_provider(ctx.user.tz)
         card = snapshot(ctx.session, household_id=ctx.user.household_id, now=now)
         days = max(0, (card.period_end - utc_naive(now)).days)
+        ctx.session.commit()
         await msg.answer(render_quota(card, days_left=days, lang=ctx.user.lang))
 
 
@@ -72,10 +73,13 @@ async def handle_buy(
         if ctx is None:
             return
         now = now_provider(ctx.user.tz)
-        sub = get_or_create_subscription(
-            ctx.session, household_id=ctx.user.household_id, now=now
-        )
-        if effective_tier(sub) == "unlimited":
+        household_id = ctx.authorization.household_id
+        # Listing offers must not take a SQLite write lock across invoice creation.
+        sub = ctx.session.get(Subscription, household_id)
+        offers = [
+            sku for sku in SKUS.values() if purchase_conflict(sub, sku=sku, now=now) is None
+        ]
+        if not offers:
             await msg.answer(t("billing.plan_unlimited", ctx.user.lang))
             return
         if payments is None:
@@ -83,10 +87,10 @@ async def handle_buy(
             return
         try:
             rows = []
-            for sku in SKUS.values():
-                url = await payments.create_checkout(
-                    sku=sku, household_id=ctx.user.household_id
-                )
+            for sku in offers:
+                url = await payments.create_checkout(sku=sku, household_id=household_id)
+                if not ctx.is_current():
+                    return
                 title = t(f"billing.sku.{sku.code}", ctx.user.lang)
                 rows.append(
                     [CallbackButton(text=f"{title} - {sku.stars} Stars", url=url)]
@@ -99,7 +103,8 @@ async def handle_buy(
             log.warning(
                 "buy_checkout_failed", extra={"error_class": type(exc).__name__}
             )
-            await msg.answer(t("billing.payments_unavailable", ctx.user.lang))
+            if ctx.is_current():
+                await msg.answer(t("billing.payments_unavailable", ctx.user.lang))
 
 
 def _validate_checkout(
@@ -121,14 +126,11 @@ def _validate_checkout(
     if session.get(Household, household_id) is None:
         raise ValueError("unknown household")
     sub = session.get(Subscription, household_id)
-    if sub is not None and effective_tier(sub) == "unlimited":
-        raise ValueError("unlimited accounts cannot purchase quota")
-    if (
-        sku.kind == "subscription"
-        and not allow_existing_subscription
-        and has_active_paid_subscription(sub, now=now_provider(payer.tz))
-    ):
-        raise ValueError("already subscribed")
+    conflict = purchase_conflict(
+        sub, sku=sku, now=now_provider(payer.tz), allow_renewal=allow_existing_subscription
+    )
+    if conflict:
+        raise ValueError(conflict)
     return sku, household_id, payer
 
 

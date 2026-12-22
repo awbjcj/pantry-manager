@@ -1,4 +1,4 @@
-"""Novelty (v5.5): don't serve the same dish twice in a fortnight.
+"""Novelty reduces the score of meals cooked in the past three weeks.
 
 `novelty` maps a candidate recipe against the household's recently *cooked*
 meals to a [0, 1] term consumed by `blended_score`. It keys on confirmed
@@ -26,7 +26,7 @@ NOVELTY_FLOOR = 0.05
 
 
 def recipe_key(candidate) -> str:
-    """Stable dedup identity for a ScoredCandidate."""
+    """Stable identity shared by sourced recipes and saved candidates."""
     return candidate.external_id or normalize(candidate.recipe.title)
 
 

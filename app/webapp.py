@@ -16,6 +16,7 @@ from app.billing.entitlement import (
     effective_tier,
     get_or_create_subscription,
     has_active_paid_subscription,
+    purchase_conflict,
 )
 from app.billing.meter import snapshot
 from app.billing.plans import SKUS, TIERS, sku_for
@@ -44,6 +45,11 @@ async def _json_object(request: web.Request, lang: str) -> dict:
     if not isinstance(body, dict):
         raise web.HTTPBadRequest(text=t("miniapp.object_required", lang))
     return body
+
+
+def _membership_version(stamp: AuthorizationStamp) -> str:
+    """Identify the membership shown in a form. This is never an authorization grant."""
+    return f"{stamp.user_id}.{stamp.household_id}.{stamp.generation}"
 
 
 def _current_member(session: Session, original: User) -> User:
@@ -184,26 +190,33 @@ class MiniAppApi:
             if user is not None and user.membership_active:
                 stamp = AuthorizationStamp.from_user(user)
                 lang = user.lang
+                role = user.role
             else:
                 stamp = None
+                role = None
                 lang = (identity.language_code or "en").split("-")[0]
-        return self.workspace.get(identity.telegram_id, stamp, lang=lang)
+        return self.workspace.get(identity.telegram_id, stamp, lang=lang), role
 
     async def workspace_state(self, request):
-        workspace = self.workspace_identity(request)
+        workspace, role = self.workspace_identity(request)
+        stamp = workspace.authorization
+        actions = self.workspace.actions_for(role)
         return web.json_response(
             {
                 **workspace.snapshot(),
-                "commands": list(COMMANDS),
-                "registered": workspace.authorization is not None,
+                "availableActions": actions,
+                "commands": [name for name in actions if name in COMMANDS],
+                "registered": stamp is not None,
+                "membershipVersion": _membership_version(stamp) if stamp else None,
                 "hostedFeaturesEnabled": self.hosted_features_enabled,
             },
             headers={"Cache-Control": "no-store"},
         )
 
     async def workspace_action(self, request):
-        workspace = self.workspace_identity(request)
+        workspace, _ = self.workspace_identity(request)
         body = await _json_object(request, workspace.lang)
+        # The menu is presentation only. Never grant access from a catalog entry.
         if workspace.authorization is None and (
             body.get("kind") != "command"
             or not isinstance(body.get("command"), str)
@@ -214,7 +227,7 @@ class MiniAppApi:
         return web.json_response(workspace.snapshot(), status=202)
 
     async def workspace_photo(self, request):
-        workspace = self.workspace_identity(request)
+        workspace, _ = self.workspace_identity(request)
         if workspace.authorization is None:
             raise MiniAppAuthError("start or join a household first")
         image = await request.read()
@@ -254,6 +267,15 @@ class MiniAppApi:
             raise MiniAppAuthError("user is not authorized")
         return status.user
 
+    def _account_for_write(self, session: Session, request: web.Request) -> User:
+        user = self.authorized_user(session, self.identity(request))
+        # Older clients predate the version header. Always authorize the request
+        # independently, even when it carries the expected membership version.
+        version = request.headers.get("X-Membership-Version")
+        if version is not None and version != _membership_version(AuthorizationStamp.from_user(user)):
+            raise web.HTTPPreconditionFailed(text="household membership changed")
+        return user
+
     async def account(self, request: web.Request) -> web.Response:
         identity = self.identity(request)
         with self.session_factory() as session:
@@ -273,6 +295,7 @@ class MiniAppApi:
                 account_payload = _local_account_payload(household, now=now)
             return web.json_response(
                 {
+                    "membershipVersion": _membership_version(AuthorizationStamp.from_user(user)),
                     "user": {
                         "telegramId": user.telegram_id,
                         "name": identity.display_name or f"User {user.telegram_id}",
@@ -287,13 +310,13 @@ class MiniAppApi:
                     "botUsername": self.bot_username,
                     "billingEnabled": self.billing_enabled,
                     "hostedFeaturesEnabled": self.hosted_features_enabled,
-                }
+                },
+                headers={"Cache-Control": "no-store"},
             )
 
     async def update_account(self, request: web.Request) -> web.Response:
-        identity = self.identity(request)
         with self.session_factory() as session:
-            original = self.authorized_user(session, identity)
+            original = self._account_for_write(session, request)
         body = await _json_object(request, original.lang)
         with self.session_factory() as session:
             user = _current_member(session, original)
@@ -334,9 +357,8 @@ class MiniAppApi:
         return web.json_response({"ok": True})
 
     async def checkout(self, request: web.Request) -> web.Response:
-        identity = self.identity(request)
         with self.session_factory() as session:
-            original = self.authorized_user(session, identity)
+            original = self._account_for_write(session, request)
         if not self.billing_enabled or self.payments is None:
             raise web.HTTPServiceUnavailable(text="payments are unavailable")
         body = await _json_object(request, original.lang)
@@ -347,20 +369,17 @@ class MiniAppApi:
                 raise web.HTTPBadRequest(text="unknown plan")
             household_id = user.household_id
             sub = session.get(Subscription, household_id)
-            if sub is not None and effective_tier(sub) == "unlimited":
-                raise web.HTTPConflict(text="unlimited accounts need no purchase")
-            if (
-                sku.kind == "subscription"
-                and has_active_paid_subscription(sub, now=datetime.now(UTC))
-            ):
-                raise web.HTTPConflict(text="household already subscribes")
+            conflict = purchase_conflict(sub, sku=sku, now=datetime.now(UTC))
+            if conflict:
+                raise web.HTTPConflict(text=conflict)
         url = await self.payments.create_checkout(sku=sku, household_id=household_id)
-        return web.json_response({"invoiceUrl": url})
+        with self.session_factory() as session:
+            _current_member(session, original)
+        return web.json_response({"invoiceUrl": url}, headers={"Cache-Control": "no-store"})
 
     async def cancel_subscription(self, request: web.Request) -> web.Response:
-        identity = self.identity(request)
         with self.session_factory() as session:
-            user = self.authorized_user(session, identity)
+            user = self._account_for_write(session, request)
             if not self.billing_enabled or self.payments is None:
                 raise web.HTTPServiceUnavailable(text="payments are unavailable")
             if user.role != "owner":

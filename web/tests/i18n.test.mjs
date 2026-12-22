@@ -2,8 +2,21 @@ import assert from 'node:assert/strict'
 import test from 'node:test'
 import { messages, supportedLocales, t, resolveLocale } from '../src/i18n.ts'
 import { workspaceCopy, w } from '../src/workspace-copy.ts'
+import { features, categories, groups } from '../src/kitchen.ts'
 
 const placeholders = text => [...text.matchAll(/\{(\w+)\}/g)].map(match => match[1]).sort()
+
+test('every Kitchen command, group and food filter has a label in every language', () => {
+  const labels = [
+    ...features.map(item => item.command),
+    ...groups.flatMap(group => [group.key, group.hint]),
+    ...categories.map(category => category === 'pantry' ? 'pantryCategory' : category),
+  ]
+  for (const key of labels) {
+    assert.ok(Object.hasOwn(workspaceCopy, key), key)
+    for (const locale of supportedLocales) assert.ok(w(locale, key).trim(), `${locale}/${key}`)
+  }
+})
 
 test('every screen and Kitchen message has complete translations and matching placeholders', () => {
   for (const locale of supportedLocales) {

@@ -26,19 +26,23 @@ from app.bot import _MESSAGE_COMMANDS, _QUICK_ACCESS_COMMANDS
 from app.callback_dispatch import apply
 from app.callbacks import CallbackContext
 from app.callbacks.routes import build_callback_registry
-from app.commands import parse_callback_request
+from app.commands import CommandError, parse_callback_request, parse_group_id
 from app.handlers.meta import handle_nl_message, handle_photo
 from app.handlers.pantry import handle_correct_reply
-from app.handlers.plan import handle_plan_current
 from app.i18n import t
+from app.kitchen_commands import COMMAND_NAMES, LIMITS, available_actions
 from app.messaging.identity_service import AuthorizationStamp, stamped_user
 from app.renderer import build_undo_keyboard, render_ingest_reply
 from app.telegram_ui import to_aiogram_keyboard
 from app.views import cached_names, ingest_texts
 
 log = logging.getLogger(__name__)
-COMMANDS = {name: (handler, deps) for name, handler, deps in _MESSAGE_COMMANDS}
-MAX_IMAGE_BYTES = 10 * 1024 * 1024
+COMMANDS = {
+    name: (handler, deps) for name, handler, deps in _MESSAGE_COMMANDS if name in COMMAND_NAMES
+}
+# Viewing the current plan must never fall through to paid generation.
+COMMANDS["plan_current"] = _QUICK_ACCESS_COMMANDS["qa_plan"][1:]
+MAX_IMAGE_BYTES: int = LIMITS["imageBytes"]
 
 
 @dataclass
@@ -195,6 +199,11 @@ class WorkspaceRuntime:
     ):
         self.workspaces: dict[int, Workspace] = {}
         self.bot = bot
+        self.capabilities = {
+            name
+            for name, service in (("bot", bot), ("payments", payments), ("intent_agent", intent_agent))
+            if service is not None
+        }
         self.deps = {
             "session_factory": session_factory,
             "clients": clients,
@@ -209,6 +218,11 @@ class WorkspaceRuntime:
             "payments": payments,
             "hosted_features_enabled": hosted_features_enabled,
         }
+
+    def actions_for(self, role: str | None) -> list[str]:
+        return available_actions(
+            role=role, hosted=self.deps["hosted_features_enabled"], capabilities=self.capabilities
+        )
 
     def get(self, telegram_id: int, authorization: AuthorizationStamp | None, lang="en"):
         now = time.monotonic()
@@ -272,13 +286,14 @@ class WorkspaceRuntime:
             task.cancel()
         await asyncio.gather(*tasks, return_exceptions=True)
 
-    def _check_membership(self, workspace: Workspace) -> None:
+    def _check_membership(self, workspace: Workspace) -> str | None:
         if workspace.authorization is None:
-            return
+            return None
         with self.deps["session_factory"]() as session:
             user = stamped_user(session, workspace.authorization)
             if user is None or user.telegram_id != workspace.telegram_id:
                 raise web.HTTPConflict(text=t("miniapp.expired", workspace.lang))
+            return user.role
 
     def submit(self, workspace, body, *, image=None):
         request_id = body.get("requestId")
@@ -298,7 +313,7 @@ class WorkspaceRuntime:
         if not isinstance(kind, str):
             raise web.HTTPBadRequest(text=t("miniapp.invalid_kind", workspace.lang))
         text = body.get("text", "")
-        if not isinstance(text, str) or len(text) > 4000:
+        if not isinstance(text, str) or len(text) > LIMITS["text"]:
             raise web.HTTPBadRequest(text=t("miniapp.text_length", workspace.lang))
         message = None
         callback_data = None
@@ -336,13 +351,15 @@ class WorkspaceRuntime:
             elif not getattr(message.reply_markup, "force_reply", False):
                 raise web.HTTPBadRequest(text=t("miniapp.no_reply", workspace.lang))
         elif kind == "command":
-            if not isinstance(body.get("command"), str) or body["command"] not in {
-                *COMMANDS,
-                "plan_current",
-            }:
+            if not isinstance(body.get("command"), str) or body["command"] not in COMMANDS:
                 raise web.HTTPBadRequest(
                     text=t("miniapp.unknown_command", workspace.lang)
                 )
+            if body["command"] == "bind":
+                try:
+                    body = {**body, "groupId": parse_group_id(text)}
+                except CommandError as exc:
+                    raise web.HTTPBadRequest(text=t("miniapp.invalid_request", workspace.lang)) from exc
         elif kind == "photo":
             if image is None:
                 raise web.HTTPBadRequest(
@@ -407,7 +424,7 @@ class WorkspaceRuntime:
         deps["quick_access"] = quick_access
         event = AppMessage(transport, text=body.get("text", ""))
         try:
-            self._check_membership(workspace)
+            role = self._check_membership(workspace)
             kind = body["kind"]
             if kind == "command":
                 command = body["command"]
@@ -417,7 +434,12 @@ class WorkspaceRuntime:
                         raise web.HTTPServiceUnavailable(
                             text=t("miniapp.binding_unavailable", workspace.lang)
                         )
-                    group_id = int(body.get("text", ""))
+                    # Avoid Telegram lookups for non-owners. The binding service
+                    # checks the owner again after both network requests.
+                    if role != "owner":
+                        await event.answer(t("group.bind.owner_required", workspace.lang))
+                        return
+                    group_id = body["groupId"]
                     chat = await self.bot.get_chat(group_id)
                     member = await self.bot.get_chat_member(group_id, workspace.telegram_id)
                     self._check_membership(workspace)
@@ -429,15 +451,8 @@ class WorkspaceRuntime:
                             text=t("miniapp.group_admin", workspace.lang)
                         )
                     event.chat = SimpleNamespace(id=group_id, type=chat.type)
-                if command == "plan_current":
-                    await invoke(
-                        handle_plan_current,
-                        ("session_factory", "on_user_created", "translation_llm"),
-                        event,
-                    )
-                else:
-                    handler, names = COMMANDS[command]
-                    await invoke(handler, names, event)
+                handler, names = COMMANDS[command]
+                await invoke(handler, names, event)
             elif kind == "callback":
                 from app.messaging.adapters.legacy import (
                     TelegramMessenger,

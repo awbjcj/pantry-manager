@@ -15,19 +15,13 @@ from datetime import date, datetime, timedelta
 from sqlalchemy import update
 from sqlmodel import Session, col, func, select
 
-from app.cook.affinity import affinity, list_recent_signals, steering_summary
-from app.cook.logic import (
-    blended_score,
-    expiry_utilization,
-    violates_exclusions,
-)
+from app.cook import RecipeRanking
 from app.cook.models import Purpose, ScoredCandidate
-from app.cook.novelty import list_recent_cooks, novelty, recipe_key
+from app.cook.novelty import list_recent_cooks
 from app.cook.recipe_source import build_criteria
-from app.cook.service import MIN_USABLE_ITEMS, URGENT_DAYS
+from app.cook.service import MIN_USABLE_ITEMS
 from app.models import MealPlan, MealPlanEntry, PantryItem
 from app.normalization import normalize
-from app.preference_service import build_preference_profile
 from app.week_composer import DaySpec, heuristic_compose
 
 log = logging.getLogger(__name__)
@@ -110,65 +104,6 @@ def _allocate(
         if needed.pop(lot[0], None) is None:
             remaining.append(lot)
     return remaining, list(needed.values())
-
-
-def _score(
-    sourced, *, urgent_names: list[str], signals, cooks, today: date, preferences=None,
-) -> ScoredCandidate:
-    names = [i.name for i in sourced.recipe.ingredients]
-    expiry_use = expiry_utilization(recipe_names=names, urgent_names=urgent_names)
-    candidate = ScoredCandidate(
-        recipe=sourced.recipe,
-        nutrition=sourced.nutrition,
-        expiry_use=expiry_use,
-        external_id=sourced.external_id,
-        final_score=0.0,
-    )
-    return candidate.model_copy(
-        update={
-            "final_score": blended_score(
-                health_0_1=sourced.nutrition.health_score / 100.0,
-                expiry_use=expiry_use,
-                deliciousness=sourced.recipe.deliciousness,
-                affinity_0_1=affinity(
-                    cuisine=sourced.recipe.cuisine, ingredient_names=names, signals=signals,
-                    preferences=preferences,
-                ),
-                novelty_0_1=novelty(recipe_key(candidate), cooks, today),
-            )
-        }
-    )
-
-
-def _pick(
-    sourced_list,
-    *,
-    exclusions,
-    taken_ids: set[str],
-    urgent_names: list[str],
-    signals,
-    cooks,
-    today: date,
-    preferences=None,
-) -> ScoredCandidate | None:
-    safe = [
-        s
-        for s in sourced_list
-        if not violates_exclusions(
-            [i.name for i in s.recipe.ingredients], exclusions=exclusions
-        )
-        and (s.external_id is None or s.external_id not in taken_ids)
-    ]
-    scored = sorted(
-        (
-            _score(s, urgent_names=urgent_names, signals=signals, cooks=cooks, today=today,
-                   preferences=preferences)
-            for s in safe
-        ),
-        key=lambda c: c.final_score,
-        reverse=True,
-    )
-    return scored[0] if scored else None
 
 
 async def _search_day(
@@ -260,8 +195,9 @@ async def build_plan(
     pool = pantry
     taken_ids: set[str] = set()
     meals: list[tuple[DaySpec, ScoredCandidate]] = []
-    signals = list_recent_signals(session, household_id=household_id)
-    preferences = build_preference_profile(session, household_id=household_id)
+    ranking = RecipeRanking.for_household(
+        session, household_id=household_id, today=today, exclusions=profile.exclusions,
+    )
     cooks = list_recent_cooks(session, household_id=household_id, today=today)
     for spec in specs[:days]:
         # An item is usable through its expiry date, including the meal that day.
@@ -278,28 +214,21 @@ async def build_plan(
             profile=profile,
             offset=0,
             remaining_cost_micros=remaining,
-            steering=steering_summary(signals, preferences=preferences) or None,
+            steering=ranking.steering,
             may_update=may_update,
         )
         cost += day_cost or 0
         if may_update is not None and not may_update():
             plan.cost_micros_usd = cost
             return plan, []
-        urgent = [n for n, d in pool if d - spec.day_index <= URGENT_DAYS]
-        candidate = _pick(
-            sourced,
-            exclusions=profile.exclusions,
-            taken_ids=taken_ids,
-            urgent_names=urgent,
-            signals=signals,
-            cooks=cooks,
-            today=today,
-            preferences=preferences,
+        ranked = ranking.rank(
+            sourced, lots=pool, meal_day=spec.day_index, taken_ids=taken_ids, cooks=cooks,
         )
-        if candidate is None:
+        if not ranked:
             if cost > cost_ceiling_micros:
                 break
             continue  # skip the day rather than fail the plan
+        candidate = ranked[0]
         if candidate.external_id:
             taken_ids.add(candidate.external_id)
         pool, _ = _allocate(pool, candidate)
@@ -396,8 +325,9 @@ async def swap_day(
     pantry_names = [name for name, _ in available_lots()]
     include = [f for f in spec.feature_items if normalize(f) in pantry_names]
     remaining = max(0, cost_ceiling_micros - (plan.cost_micros_usd or 0))
-    signals = list_recent_signals(session, household_id=plan.household_id)
-    preferences = build_preference_profile(session, household_id=plan.household_id)
+    ranking = RecipeRanking.for_household(
+        session, household_id=plan.household_id, today=today, exclusions=profile.exclusions,
+    )
     cooks = list_recent_cooks(session, household_id=plan.household_id, today=today)
     sourced, cost = await _search_day(
         source,
@@ -406,7 +336,7 @@ async def swap_day(
         profile=profile,
         offset=next_offset,
         remaining_cost_micros=remaining,
-        steering=steering_summary(signals, preferences=preferences) or None,
+        steering=ranking.steering,
         may_update=may_update,
     )
     if may_update is not None and not may_update():
@@ -431,20 +361,13 @@ async def swap_day(
         return None
     entry.search_offset = next_offset
     pool = available_lots()
-    urgent = [n for n, d in pool if d - meal_day <= URGENT_DAYS]
-    candidate = _pick(
-        sourced,
-        exclusions=profile.exclusions,
-        taken_ids=taken_ids,
-        urgent_names=urgent,
-        signals=signals,
-        cooks=cooks,
-        today=today,
-        preferences=preferences,
+    ranked = ranking.rank(
+        sourced, lots=pool, meal_day=meal_day, taken_ids=taken_ids, cooks=cooks,
     )
-    if candidate is None:
+    if not ranked:
         session.commit()  # persist the advanced offset anyway
         return None
+    candidate = ranked[0]
     entry.recipe_json = candidate.model_dump_json()
     # A swap can free a lot or take the last one from a later meal.
     for meal, recipe in [(entry, candidate), *later]:

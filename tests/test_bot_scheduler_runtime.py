@@ -508,7 +508,7 @@ async def test_send_digest_once(session):
         user_id=1,
         bot=bot,
         session_factory=lambda: session,
-        today_provider=lambda tz: date(2026, 5, 26),
+        now_provider=lambda tz: datetime(2026, 5, 26, 12),
     )
     assert sent is True
     assert bot.send_message.await_args.kwargs["chat_id"] == 999

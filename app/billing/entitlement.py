@@ -30,6 +30,20 @@ def has_active_paid_subscription(sub: Subscription | None, *, now: datetime) -> 
     )
 
 
+def purchase_conflict(
+    sub: Subscription | None, *, sku: Sku, now: datetime, allow_renewal: bool = False
+) -> str | None:
+    """Apply the same entitlement rules to offers, new invoices and pre-checkout.
+
+    A successful recurring payment can extend a term that is still active.
+    """
+    if sub is not None and effective_tier(sub) == "unlimited":
+        return "unlimited accounts need no purchase"
+    if sku.kind == "subscription" and not allow_renewal and has_active_paid_subscription(sub, now=now):
+        return "household already subscribes"
+    return None
+
+
 def get_or_create_subscription(
     session: Session, *, household_id: int, now: datetime
 ) -> Subscription:

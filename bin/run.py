@@ -18,9 +18,10 @@ import logging
 import os
 import subprocess
 import sys
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from datetime import datetime
+from functools import partial
 from pathlib import Path
 from zoneinfo import ZoneInfo
 
@@ -87,6 +88,7 @@ from app.llm import (
 from app.messaging.bootstrap import import_legacy, serve_connections, verify_legacy
 from app.messaging.contracts import MessagingError
 from app.messaging.runtime import MessagingRuntime
+from app.models import User
 from app.nl_intent import IntentAgentSelector, build_intent_agent
 from app.operator import auth as operator_auth
 from app.operator.bot import build_operator_dispatcher
@@ -117,6 +119,8 @@ from app.translation_llm import (
 )
 from app.webapp import build_web_app
 from app.week_composer import WeekComposerSelector, build_week_composer
+
+log = logging.getLogger("pantry-manager")
 
 
 def _configure_logging(env: str, level: str) -> None:
@@ -442,8 +446,25 @@ def _adopt_bundle(live: LLMBundle, fresh: LLMBundle) -> None:
         live_selector.adopt_from(fresh_selector)
 
 
+def _on_user_created(
+    user: User, *, reschedule: Callable[[User], None], alerter: OwnerAlerter,
+    open_registration: bool,
+) -> None:
+    reschedule(user)
+    # Invitation joins and rejoins also need reminders, but only a new
+    # household creates its owner here.
+    if open_registration and user.role == "owner":
+        log.info(
+            "household_registered",
+            extra={"telegram_id": user.telegram_id, "household_id": user.household_id},
+        )
+        asyncio.create_task(alerter.alert(
+            "new_household",
+            f"telegram_id={user.telegram_id} household={user.household_id}",
+        ))
+
+
 async def _amain(settings: Settings) -> None:
-    log = logging.getLogger("pantry-manager")
     log.info("startup_begin")
 
     engine = make_engine(settings.database_path)
@@ -575,7 +596,7 @@ async def _amain(settings: Settings) -> None:
             user_id=user_id,
             bot=bot,
             session_factory=session_factory,
-            today_provider=lambda tz: datetime.now(ZoneInfo(tz)).date(),
+            now_provider=lambda tz: datetime.now(ZoneInfo(tz)),
             translation_llm=translation_llm,
             on_final_failure=_alert_digest_failure,
         )
@@ -654,29 +675,15 @@ async def _amain(settings: Settings) -> None:
     await web_site.start()
     log.info("mini_app_web_started", extra={"port": settings.port})
 
-    def on_user_created(user) -> None:
-        reschedule(user)
-        if settings.effective_open_registration:
-            log.info(
-                "household_registered",
-                extra={
-                    "telegram_id": user.telegram_id,
-                    "household_id": user.household_id,
-                },
-            )
-            asyncio.create_task(
-                alerter.alert(
-                    "new_household",
-                    f"telegram_id={user.telegram_id} household={user.household_id}",
-                )
-            )
-
     dispatcher = build_dispatcher(
         bot=bot,
         session_factory=session_factory,
         clients=clients,
         now_provider=lambda tz: datetime.now(ZoneInfo(tz)),
-        on_user_created=on_user_created,
+        on_user_created=partial(
+            _on_user_created, reschedule=reschedule, alerter=alerter,
+            open_registration=settings.effective_open_registration,
+        ),
         reschedule=reschedule,
         unschedule=unschedule,
         translation_llm=translation_llm,

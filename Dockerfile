@@ -4,6 +4,7 @@ WORKDIR /web
 COPY web/package*.json ./
 RUN npm ci
 COPY web/ ./
+COPY app/kitchen_commands.json /app/kitchen_commands.json
 RUN npm run build
 
 FROM python:3.15-slim

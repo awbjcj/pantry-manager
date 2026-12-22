@@ -10,6 +10,8 @@ export interface WorkspaceCard {
 
 export interface WorkspaceState {
   id: string
+  availableActions?: string[]
+  membershipVersion?: string | null
   busy: boolean
   cards: WorkspaceCard[]
   notices: string[]
@@ -30,6 +32,7 @@ export interface PlanOption {
 }
 
 export interface AccountData {
+  membershipVersion: string
   user: {
     telegramId: number
     name: string

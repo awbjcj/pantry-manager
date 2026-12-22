@@ -18,10 +18,8 @@ from app.commands import (
     CommandError,
     parse_callback,
 )
-from app.cook.recipe_source import ChainedRecipeSource
 from app.handlers.plan import (
     _plan_entry_rows,
-    _plan_source,
     _render_plan_message,
 )
 from app.i18n import t
@@ -129,10 +127,9 @@ async def handle_plan_callback(
             provider=provider,
             now=now,
         )
-        source = (
-            _plan_source(recipe_sources, clients, user)
-            if decision.allowed
-            else ChainedRecipeSource(list(recipe_sources))
+        source = clients.recipe_search(
+            user, recipe_sources, llm="optional" if decision.allowed else "disabled",
+            may_continue=is_current,
         )
         # Finish any quota rollover before waiting for a recipe provider.
         session.commit()

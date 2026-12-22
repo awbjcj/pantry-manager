@@ -7,18 +7,19 @@ from contextlib import AbstractContextManager
 from datetime import datetime
 
 from sqlalchemy import update
-from sqlmodel import Session
+from sqlmodel import Session, col
 
 from app import handler_support, views
 from app.application.context import keyboard as to_keyboard
 from app.billing.meter import admit, commit
-from app.callback_dispatch import edit_or_resend
+from app.callback_dispatch import answer, edit_or_resend
 from app.client_set import PerUserClients
 from app.commands import (
     CommandError,
     parse_callback,
 )
 from app.cook import (
+    CookSearch,
     ScoredCandidate,
     load_cook_session,
     run_cook_more,
@@ -27,7 +28,6 @@ from app.cook.options import (
     MEAL_TYPES,
     more_cuisines,
 )
-from app.cook.recipe_source import ChainedRecipeSource, LlmRecipeSource
 from app.handlers.cook import (
     _cuisine_full_round_keyboard,
     _cuisine_options,
@@ -36,7 +36,7 @@ from app.handlers.cook import (
 )
 from app.i18n import DEFAULT_LANG, t
 from app.messaging.adapters.legacy import action_entry
-from app.messaging.identity_service import AuthorizationStamp
+from app.messaging.identity_service import AuthorizationStamp, stamped_user
 from app.models import CookSession, Household
 from app.pending_service import (
     utc_naive,
@@ -54,6 +54,91 @@ log = logging.getLogger(__name__)
 
 
 _authorized_callback_user = handler_support.authorized_callback_query_user
+
+
+async def _show_more(
+    cb, *, session: Session, cook: CookSession, user, now: datetime, clients: PerUserClients,
+    now_provider: NowProvider, recipe_sources, translation_llm,
+) -> None:
+    assert cook.id is not None
+    search = CookSearch(session, cook.id, AuthorizationStamp.from_user(user))
+    household_id, provider = user.household_id, user.llm_provider
+    decision = admit(
+        session, household_id=household_id, op="cook", provider=provider, now=now,
+    )
+    if not decision.allowed:
+        session.commit()
+        await answer(cb, t("quota.degraded.more", user.lang), show_alert=True)
+        return
+    # Capture both clients at admission, before acknowledgement can yield to a
+    # change in provider preferences or household membership.
+    try:
+        source = clients.recipe_search(
+            user, recipe_sources, llm="required", may_continue=search.is_current,
+        )
+    except Exception as exc:  # noqa: BLE001 - a provider selector can be unavailable
+        session.rollback()
+        log.warning("cook_more_unavailable", extra={"error_class": type(exc).__name__})
+        await answer(cb, t("cook.fetch_more_failed", user.lang), show_alert=True)
+        return
+    cost_before = cook.llm_cost_micros_usd or 0
+    claim = session.exec(
+        update(CookSession)
+        .where(
+            CookSession.id == cook.id,  # type: ignore[arg-type]
+            CookSession.household_id == household_id,  # type: ignore[arg-type]
+            CookSession.status == "done",  # type: ignore[arg-type]
+        )
+        .values(status="ready")
+    )
+    session.commit()
+    if claim.rowcount == 0:
+        await answer(cb, t("toast.already_searching", user.lang))
+        return
+
+    cards = []
+    published = False
+    try:
+        await answer(cb)
+        if not search.is_current():
+            return
+        household = session.get(Household, household_id)
+        if household is not None:
+            try:
+                cards = await run_cook_more(
+                    session, cook=cook, profile=profile_from_household(household),
+                    source=source, today=now_provider(user.tz).date(),
+                    search=search,
+                )
+            except Exception as exc:  # noqa: BLE001 - keep the previous recipes usable
+                log.warning("cook_more_failed", extra={"error_class": type(exc).__name__})
+                if search.is_current():
+                    await edit_or_resend(cb, t("cook.fetch_more_failed", user.lang))
+                return
+        if not search.is_current():
+            return
+        if not cards:
+            await edit_or_resend(cb, t("cook.no_more", user.lang))
+            return
+        view = await views.cook_result(
+            session, cards, user=user, show_alternatives=False, translation_llm=translation_llm,
+        )
+        if search.is_current():
+            published = await edit_or_resend(
+                cb, view.text, to_keyboard(build_cook_result_keyboard(
+                    search.cook_id, has_alternatives=len(cards) > 1, lang=user.lang,
+                    source_url=cards[0].recipe.source_url,
+                )),
+            )
+    finally:
+        # The original cards stay usable on a miss or cancelled request. A
+        # replacement /cook, however, owns the new search and must win.
+        finished = search.finish("done", publish=published)
+        commit(
+            session, household_id=household_id, op="cook", provider=provider,
+            cost_micros=max(0, (cook.llm_cost_micros_usd or 0) - cost_before),
+            charge_action=finished and published, now=now,
+        )
 
 
 @action_entry
@@ -112,6 +197,10 @@ async def handle_cook_callback(
             return
 
         if action.verb == "cook_alt":
+            authorization = AuthorizationStamp.from_user(user)
+            await answer(cb, t("toast.showing_alternatives", user.lang))
+            if stamped_user(session, authorization) is None:
+                return
             try:
                 raw_cards = _json.loads(cook.candidates_json or "[]")
                 cards = [ScoredCandidate.model_validate(card) for card in raw_cards]
@@ -125,6 +214,8 @@ async def handle_cook_callback(
                 show_alternatives=True,
                 translation_llm=translation_llm,
             )
+            if stamped_user(session, authorization) is None:
+                return
             await edit_or_resend(
                 cb,
                 view.text,
@@ -137,7 +228,6 @@ async def handle_cook_callback(
                     )
                 ),
             )
-            await cb.ack(t("toast.showing_alternatives", user.lang))
             return
 
         if action.verb == "cook_more":
@@ -150,119 +240,11 @@ async def handle_cook_callback(
                 session.commit()
                 await cb.ack(t("toast.cook_expired", user.lang))
                 return
-            household_id, provider = user.household_id, user.llm_provider
-            decision = admit(
-                session,
-                household_id=household_id,
-                op="cook",
-                provider=provider,
-                now=now,
+            await _show_more(
+                cb, session=session, cook=cook, user=user, now=now, clients=clients,
+                now_provider=now_provider, recipe_sources=recipe_sources,
+                translation_llm=translation_llm,
             )
-            if not decision.allowed:
-                await cb.ack(t("quota.degraded.more", user.lang), alert=True)
-                return
-            # Resolve both clients before the claim expires the loaded user
-            # and the acknowledgement gives a settings change time to land.
-            try:
-                selected_recipe_llm = clients.recipe(user)
-                selected_nutrition_llm = clients.nutrition(user)
-            except Exception as exc:  # noqa: BLE001 - provider may be unavailable
-                log.warning("cook_more_unavailable", extra={"error_class": type(exc).__name__})
-                await cb.ack(t("cook.fetch_more_failed", user.lang), alert=True)
-                return
-            cost_before = cook.llm_cost_micros_usd or 0
-            assert cook.id is not None
-            claim = session.exec(
-                update(CookSession)
-                .where(
-                    CookSession.id == cook.id,  # type: ignore[arg-type]
-                    CookSession.household_id == user.household_id,  # type: ignore[arg-type]
-                    CookSession.status == "done",  # type: ignore[arg-type]
-                )
-                .values(status="ready")
-            )
-            session.commit()
-            if claim.rowcount == 0:
-                await cb.ack(t("toast.already_searching", user.lang))
-                return
-            await cb.ack()
-            cook = load_cook_session(
-                session, household_id=user.household_id, cook_id=cook.id
-            )
-            if cook is None:
-                return
-            assert cook.id is not None
-            cards = []
-            try:
-                try:
-                    household = session.get(Household, user.household_id)
-                    if household is None:
-                        cards = []
-                    else:
-                        profile = profile_from_household(household)
-                        today = now_provider(user.tz).date()
-                        source = ChainedRecipeSource(
-                            [
-                                *recipe_sources,
-                                LlmRecipeSource(
-                                    recipe_llm=selected_recipe_llm,
-                                    nutrition_llm=selected_nutrition_llm,
-                                ),
-                            ]
-                        )
-                        cards = await run_cook_more(
-                            session,
-                            cook=cook,
-                            profile=profile,
-                            source=source,
-                            today=today,
-                        )
-                except Exception as exc:  # noqa: BLE001 - show-more must never crash the bot
-                    log.warning(
-                        "cook_more_failed",
-                        extra={"error_class": type(exc).__name__, "error": str(exc)},
-                    )
-                    await edit_or_resend(
-                        cb, t("cook.fetch_more_failed", user.lang)
-                    )
-                    return
-                if not cards:
-                    await edit_or_resend(cb, t("cook.no_more", user.lang))
-                else:
-                    view = await views.cook_result(
-                        session,
-                        cards,
-                        user=user,
-                        show_alternatives=False,
-                        translation_llm=translation_llm,
-                    )
-                    await edit_or_resend(
-                        cb,
-                        view.text,
-                        to_keyboard(
-                            build_cook_result_keyboard(
-                                cook.id,
-                                has_alternatives=len(cards) > 1,
-                                lang=user.lang,
-                                source_url=cards[0].recipe.source_url
-                                if cards
-                                else None,
-                            )
-                        ),
-                    )
-            finally:
-                commit(
-                    session,
-                    household_id=household_id,
-                    op="cook",
-                    provider=provider,
-                    cost_micros=max(0, (cook.llm_cost_micros_usd or 0) - cost_before),
-                    charge_action=bool(cards),
-                    now=now,
-                )
-                cook.status = "done"
-                session.add(cook)
-                session.commit()
             return
 
         if action.verb == "cook_adjust":
@@ -359,13 +341,14 @@ async def handle_cook_callback(
             return
 
         if cook.meal_type is None:
-            if action.round_name == "cuisine":
+            if cook.status != "collecting" or action.round_name not in (None, "meal"):
                 await cb.ack(t("toast.unrecognized_action", user.lang))
                 return
             if option_index < 0 or option_index >= len(MEAL_TYPES):
                 await cb.ack(t("toast.unrecognized_action", user.lang))
                 return
             assert cook.id is not None
+            authorization = AuthorizationStamp.from_user(user)
             keyboard = to_keyboard(
                 _cuisine_round_keyboard(
                     cook.id, _cuisine_options(household), lang=user.lang
@@ -378,8 +361,19 @@ async def handle_cook_callback(
             ):
                 await cb.ack(t("toast.cook_update_failed", user.lang))
                 return
-            cook.meal_type = MEAL_TYPES[option_index]
-            session.add(cook)
+            if stamped_user(session, authorization) is None:
+                await answer(cb)
+                return
+            session.connection().execute(
+                update(CookSession)
+                .where(
+                    col(CookSession.id) == cook.id,
+                    col(CookSession.household_id) == authorization.household_id,
+                    col(CookSession.status) == "collecting",
+                    col(CookSession.meal_type).is_(None),
+                )
+                .values(meal_type=MEAL_TYPES[option_index])
+            )
             session.commit()
             await cb.ack()
             return
@@ -440,9 +434,7 @@ async def handle_cook_callback(
             await cb.ack(t("toast.unrecognized_action", user.lang))
             return
         chosen_purpose = PURPOSE_OPTIONS[option_index][0]
-        authorization = AuthorizationStamp(
-            user.id, user.household_id, user.membership_generation
-        )
+        authorization = AuthorizationStamp.from_user(user)
         user_tz = user.tz
         result = session.exec(
             update(CookSession)
@@ -460,18 +452,14 @@ async def handle_cook_callback(
             await cb.ack(t("toast.already_cooking", user.lang))
             return
         assert cook.id is not None
-        cook = load_cook_session(
-            session, household_id=user.household_id, cook_id=cook.id
-        )
-        if cook is None:
-            await cb.ack(t("toast.cook_expired", user.lang))
+        cook_id = cook.id
+        search = CookSearch(session, cook_id, authorization)
+        await answer(cb)
+        if not search.is_current():
+            search.finish("cancelled")
             return
         await edit_or_resend(cb, t("cook.thinking", user.lang))
-        await cb.ack()
-        cook_id = cook.id
 
-    if cook_id is None:
-        return
     spawn(
         run_cook_and_render(
             session_factory,

@@ -2,31 +2,25 @@ from __future__ import annotations
 
 import json
 import logging
+from collections.abc import Iterable
 from datetime import date
 
 from sqlmodel import Session
 
-from app.cook.affinity import affinity, list_recent_signals, steering_summary
 from app.cook.llm import SelectionLLMClient
-from app.cook.logic import (
-    blended_score,
-    expiry_utilization,
-    shopping_list,
-    violates_exclusions,
-)
+from app.cook.logic import shopping_list
 from app.cook.models import Purpose, RecipeCandidate, ScoredCandidate
-from app.cook.novelty import list_recent_cooks, novelty, recipe_key
+from app.cook.novelty import list_recent_cooks
+from app.cook.ranking import RecipeRanking
 from app.cook.recipe_source import RecipeSource, build_criteria
-from app.cook.session_service import accrue_cost
+from app.cook.session_service import CookSearch, accrue_cost
 from app.models import CookSession, PantryItem
-from app.pantry_service import ListFilter, list_active
-from app.preference_service import build_preference_profile
+from app.pantry_service import ListFilter, active_pantry_names, list_active
 from app.profile_service import FoodProfile
 
 log = logging.getLogger(__name__)
 
 MIN_USABLE_ITEMS = 3
-URGENT_DAYS = 5
 COOK_COST_CEILING_MICROS = 100_000
 
 
@@ -70,6 +64,16 @@ def _remaining_cost_budget(cook: CookSession) -> int:
     return max(0, COOK_COST_CEILING_MICROS - (cook.llm_cost_micros_usd or 0))
 
 
+def _available_items(session: Session, *, household_id: int, today: date) -> dict[int, PantryItem]:
+    items = list_active(session, household_id=household_id, f=ListFilter.default(), today=today)
+    return {item.id: item for item in items if item.id is not None and item.expires_on >= today}
+
+
+def _selected_ids(ids: Iterable[int], available: dict[int, PantryItem]) -> list[int]:
+    # Count separate lots of the same food, but never count one lot twice.
+    return list(dict.fromkeys(item_id for item_id in ids if item_id in available))
+
+
 def _stored_candidates(cook: CookSession) -> list[ScoredCandidate]:
     try:
         raw_cards = json.loads(cook.candidates_json or "[]")
@@ -84,62 +88,20 @@ def _stored_candidates(cook: CookSession) -> list[ScoredCandidate]:
     return out
 
 
-def _shown_external_ids(cook: CookSession) -> set[str]:
-    return {card.external_id for card in _stored_candidates(cook) if card.external_id}
-
-
-def _score_sourced(
-    sourced: list, *, selected_items: list[PantryItem], today: date, signals, cooks,
-    preferences=None,
-) -> list[ScoredCandidate]:
-    urgent_names = [
-        item.normalized_name
-        for item in selected_items
-        if (item.expires_on - today).days <= URGENT_DAYS
-    ]
-    scored: list[ScoredCandidate] = []
-    for sourced_recipe in sourced:
-        ingredient_names = _ingredient_names(sourced_recipe.recipe)
-        expiry_use = expiry_utilization(
-            recipe_names=ingredient_names, urgent_names=urgent_names
-        )
-        candidate = ScoredCandidate(
-            recipe=sourced_recipe.recipe,
-            nutrition=sourced_recipe.nutrition,
-            expiry_use=expiry_use,
-            external_id=sourced_recipe.external_id,
-            final_score=0.0,
-        )
-        scored.append(
-            candidate.model_copy(
-                update={
-                    "final_score": blended_score(
-                        health_0_1=sourced_recipe.nutrition.health_score / 100.0,
-                        expiry_use=expiry_use,
-                        deliciousness=sourced_recipe.recipe.deliciousness,
-                        affinity_0_1=affinity(
-                            cuisine=sourced_recipe.recipe.cuisine,
-                            ingredient_names=ingredient_names,
-                            signals=signals,
-                            preferences=preferences,
-                        ),
-                        novelty_0_1=novelty(recipe_key(candidate), cooks, today),
-                    )
-                }
-            )
-        )
-    scored.sort(key=lambda candidate: candidate.final_score, reverse=True)
-    return scored
-
-
-def _assign_shopping_list(
-    scored: list[ScoredCandidate], *, pantry_normalized: list[str]
+def _save_results(
+    session: Session, cook: CookSession, cards: list[ScoredCandidate],
+    *, search: CookSearch | None, offset: int | None = None,
 ) -> None:
-    if scored:
-        scored[0].shopping_list = shopping_list(
-            recipe_names=_ingredient_names(scored[0].recipe),
-            pantry_normalized=pantry_normalized,
-        )
+    encoded = json.dumps([candidate.model_dump() for candidate in cards])
+    if search is not None:
+        search.stage(encoded, offset=offset)
+        return
+    cook.candidates_json = encoded
+    cook.chosen_index = 0
+    if offset is not None:
+        cook.search_offset = offset
+    session.add(cook)
+    session.commit()
 
 
 async def run_cook(
@@ -150,29 +112,17 @@ async def run_cook(
     selection_llm: SelectionLLMClient,
     source: RecipeSource,
     today: date,
+    search: CookSearch | None = None,
 ) -> list[ScoredCandidate]:
-    active_items = [
-        item
-        for item in list_active(
-            session, household_id=cook.household_id, f=ListFilter.default(), today=today
-        )
-        if item.expires_on >= today
-    ]
-    if len(active_items) < MIN_USABLE_ITEMS:
+    item_by_id = _available_items(session, household_id=cook.household_id, today=today)
+    if len(item_by_id) < MIN_USABLE_ITEMS:
         raise NotEnoughItems("not enough active pantry items to cook")
 
-    item_by_id = {item.id: item for item in active_items if item.id is not None}
-    stored_ids = [
-        item_id
-        for item_id in json.loads(cook.selected_item_ids or "[]")
-        if item_id in item_by_id
-    ]
-    if stored_ids:
-        selected_ids = stored_ids
-    else:
+    selected_ids = _selected_ids(json.loads(cook.selected_item_ids or "[]"), item_by_id)
+    if not selected_ids:
         profile_json = profile.model_dump()
         selection_prompt = _prompt_json(
-            items=[_item_payload(item, today=today) for item in active_items],
+            items=[_item_payload(item, today=today) for item in item_by_id.values()],
             meal_type=cook.meal_type,
             cuisine=cook.cuisine,
             profile=profile_json,
@@ -181,8 +131,10 @@ async def run_cook(
         )
         selected, selection_cost = await selection_llm.select_items(prompt=selection_prompt)
         accrue_cost(session, cook=cook, add_micros=selection_cost)
+        if search is not None and not search.is_current():
+            return []
 
-        selected_ids = [item_id for item_id in selected.item_ids if item_id in item_by_id]
+        selected_ids = _selected_ids(selected.item_ids, item_by_id)
         if not selected_ids:
             selected_ids = list(item_by_id)
         cook.selected_item_ids = json.dumps(selected_ids)
@@ -193,46 +145,10 @@ async def run_cook(
             log.warning("cook_cost_ceiling_after_selection", extra={"cook_id": cook.id})
             return []
 
-    selected_items = [item_by_id[item_id] for item_id in selected_ids]
-    signals = list_recent_signals(session, household_id=cook.household_id)
-    preferences = build_preference_profile(session, household_id=cook.household_id)
-    criteria = build_criteria(
-        include_ingredients=[item.normalized_name for item in selected_items],
-        meal_type=cook.meal_type,
-        cuisine=cook.cuisine,
-        purpose=_purpose_of(cook),
-        profile=profile,
-        offset=cook.search_offset or 0,
-        steering=steering_summary(signals, preferences=preferences) or None,
+    return await _search_page(
+        session, cook=cook, profile=profile, source=source, today=today, search=search,
+        selected_items=[item_by_id[item_id] for item_id in selected_ids], more=False,
     )
-    sourced, source_cost = await source.search(
-        criteria, remaining_cost_micros=_remaining_cost_budget(cook)
-    )
-    accrue_cost(session, cook=cook, add_micros=source_cost)
-
-    safe = [
-        sourced_recipe
-        for sourced_recipe in sourced
-        if not violates_exclusions(
-            _ingredient_names(sourced_recipe.recipe), exclusions=profile.exclusions
-        )
-    ]
-    if not safe:
-        return []
-
-    pantry_normalized = [item.normalized_name for item in active_items]
-    cooks = list_recent_cooks(session, household_id=cook.household_id, today=today)
-    scored = _score_sourced(
-        safe, selected_items=selected_items, today=today, signals=signals, cooks=cooks,
-        preferences=preferences,
-    )
-    _assign_shopping_list(scored, pantry_normalized=pantry_normalized)
-
-    cook.candidates_json = json.dumps([candidate.model_dump() for candidate in scored])
-    cook.chosen_index = 0
-    session.add(cook)
-    session.commit()
-    return scored
 
 
 async def run_cook_more(
@@ -242,72 +158,73 @@ async def run_cook_more(
     profile: FoodProfile,
     source: RecipeSource,
     today: date,
+    search: CookSearch | None = None,
 ) -> list[ScoredCandidate]:
     """Regenerate: page past already-shown results, keeping old cards on failure."""
     if _over_ceiling(cook):
         log.warning("cook_cost_ceiling_before_more", extra={"cook_id": cook.id})
         return []
 
-    active_items = [
-        item
-        for item in list_active(
-            session, household_id=cook.household_id, f=ListFilter.default(), today=today
-        )
-        if item.expires_on >= today
-    ]
-    item_by_id = {item.id: item for item in active_items if item.id is not None}
-    selected_ids = json.loads(cook.selected_item_ids or "[]")
-    selected_items = [item_by_id[item_id] for item_id in selected_ids if item_id in item_by_id]
-    if not selected_items:
+    item_by_id = _available_items(session, household_id=cook.household_id, today=today)
+    selected_ids = _selected_ids(json.loads(cook.selected_item_ids or "[]"), item_by_id)
+    if not selected_ids:
         return []
 
-    cook.search_offset = (cook.search_offset or 0) + 6
-    signals = list_recent_signals(session, household_id=cook.household_id)
-    preferences = build_preference_profile(session, household_id=cook.household_id)
+    return await _search_page(
+        session, cook=cook, profile=profile, source=source, today=today, search=search,
+        selected_items=[item_by_id[item_id] for item_id in selected_ids], more=True,
+    )
+
+
+async def _search_page(
+    session: Session, *, cook: CookSession, profile: FoodProfile, source: RecipeSource,
+    today: date, search: CookSearch | None, selected_items: list[PantryItem], more: bool,
+) -> list[ScoredCandidate]:
+    # Keep the offset outside the ORM until after the provider has responded.
+    # Autoflushing it here would hold SQLite's writer across the network call.
+    offset = (cook.search_offset or 0) + (6 if more else 0)
+    ranking = RecipeRanking.for_household(
+        session, household_id=cook.household_id, today=today, exclusions=profile.exclusions,
+    )
     criteria = build_criteria(
         include_ingredients=[item.normalized_name for item in selected_items],
         meal_type=cook.meal_type,
         cuisine=cook.cuisine,
         purpose=_purpose_of(cook),
         profile=profile,
-        offset=cook.search_offset,
-        steering=steering_summary(signals, preferences=preferences) or None,
+        offset=offset,
+        steering=ranking.steering,
     )
     sourced, cost = await source.search(
         criteria, remaining_cost_micros=_remaining_cost_budget(cook)
     )
     accrue_cost(session, cook=cook, add_micros=cost)
-    session.add(cook)
-    session.commit()
-
-    if _over_ceiling(cook):
+    if search is not None and not search.is_current():
+        return []
+    if more and _over_ceiling(cook):
         log.warning("cook_cost_ceiling_after_more_search", extra={"cook_id": cook.id})
+        sourced = []
+
+    previous = _stored_candidates(cook) if more else []
+    scored = ranking.rank(
+        sourced,
+        lots=((item.normalized_name, (item.expires_on - today).days) for item in selected_items),
+        taken_ids={card.external_id for card in previous if card.external_id},
+        cooks=list_recent_cooks(session, household_id=cook.household_id, today=today),
+    ) if sourced else []
+    if not scored:
+        if more:
+            # Advance on a real miss, never on an undelivered page.
+            cook.search_offset = offset
+            session.commit()
         return []
 
-    shown = _shown_external_ids(cook)
-    fresh = [
-        sourced_recipe
-        for sourced_recipe in sourced
-        if (sourced_recipe.external_id is None or sourced_recipe.external_id not in shown)
-        and not violates_exclusions(
-            _ingredient_names(sourced_recipe.recipe), exclusions=profile.exclusions
-        )
-    ]
-    if not fresh:
-        return []
-
-    pantry_normalized = [item.normalized_name for item in active_items]
-    cooks = list_recent_cooks(session, household_id=cook.household_id, today=today)
-    scored = _score_sourced(
-        fresh, selected_items=selected_items, today=today, signals=signals, cooks=cooks,
-        preferences=preferences,
+    # Shopping uses the entire live pantry, including stock outside the selection.
+    scored[0].shopping_list = shopping_list(
+        recipe_names=_ingredient_names(scored[0].recipe),
+        pantry_normalized=active_pantry_names(session, household_id=cook.household_id, today=today),
     )
-    _assign_shopping_list(scored, pantry_normalized=pantry_normalized)
-
-    cook.candidates_json = json.dumps(
-        [candidate.model_dump() for candidate in [*scored, *_stored_candidates(cook)]]
+    _save_results(
+        session, cook, [*scored, *previous], search=search, offset=offset if more else None,
     )
-    cook.chosen_index = 0
-    session.add(cook)
-    session.commit()
     return scored

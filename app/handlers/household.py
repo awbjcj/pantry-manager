@@ -63,9 +63,9 @@ async def _notify_household_join(
     if bot is None:
         return
     for member in list_members(session, household_id=household_id):
-        if member.telegram_id == joiner_id:
+        if member.user_id == joiner_id:
             continue
-        member_user = session.get(User, member.telegram_id)
+        member_user = session.get(User, member.user_id)
         if member_user is None or member_user.chat_id is None:
             continue
         try:
@@ -76,7 +76,7 @@ async def _notify_household_join(
         except Exception:  # noqa: BLE001 - join notification is best-effort
             log.warning(
                 "member_join_notify_failed",
-                extra={"telegram_user_id": member.telegram_id},
+                extra={"user_id": member.user_id},
             )
 
 
@@ -104,18 +104,18 @@ async def _try_redeem_invite(
             digest_hour=handler_support.DEFAULT_DIGEST_HOUR,
             llm_provider=handler_support.DEFAULT_LLM_PROVIDER,
         )
-    except AlreadyMember:
-        # The sender already has a row, so honour their language preference.
-        existing = telegram_user(session, msg.from_user.id)
-        lang = existing.lang if existing is not None else DEFAULT_LANG
-        await msg.answer(t("join.already_member", lang))
-        return True
-    except InviteInvalid:
-        # No User row yet for a newcomer, so fall back to the default language.
-        await msg.answer(t("join.invalid", DEFAULT_LANG))
-        return True
-    except HouseholdFull as exc:
-        await msg.answer(t("invite.household_full", DEFAULT_LANG, cap=exc.cap))
+    except (AlreadyMember, InviteInvalid, HouseholdFull) as exc:
+        # Drop the writer reservation before waiting on Telegram.
+        session.rollback()
+        if isinstance(exc, AlreadyMember):
+            existing = telegram_user(session, msg.from_user.id)
+            lang = existing.lang if existing is not None else DEFAULT_LANG
+            reply = t("join.already_member", lang)
+        elif isinstance(exc, HouseholdFull):
+            reply = t("invite.household_full", DEFAULT_LANG, cap=exc.cap)
+        else:
+            reply = t("join.invalid", DEFAULT_LANG)
+        await msg.answer(reply)
         return True
     on_user_created(result.user)
     await msg.answer(t("join.success", result.user.lang))
@@ -317,10 +317,10 @@ async def handle_household(
             role_label = t(f"household.role.{member.role}", user.lang)
             you = (
                 t("household.you", user.lang)
-                if member.telegram_id == user.id
+                if member.user_id == user.id
                 else ""
             )
-            lines.append(f"  {member.telegram_id} - {role_label}{you}")
+            lines.append(f"  {member.user_id} - {role_label}{you}")
         await msg.answer("\n".join(lines))
 
 
@@ -345,13 +345,13 @@ async def handle_leave(
         session, user = ctx.session, ctx.user
         # Retain the internal identity while revoking household membership.
         lang = user.lang
-        telegram_id = user.id
+        user_id = user.id
         try:
-            leave_household(session, telegram_user_id=telegram_id)
+            leave_household(session, telegram_user_id=user_id)
         except OwnerCannotLeave:
             await msg.answer(t("leave.owner", lang))
             return
-        unschedule(telegram_id)
+        unschedule(user_id)
         await msg.answer(t("leave.success", lang))
 
 
@@ -396,8 +396,8 @@ async def handle_remove(
         except MemberNotFound:
             await msg.answer(t("remove.not_found", lang, id=target_id))
             return
-        unschedule(removed.telegram_id)
-        await msg.answer(t("remove.success", lang, id=removed.telegram_id))
+        unschedule(removed.user_id)
+        await msg.answer(t("remove.success", lang, id=removed.user_id))
 
 
 async def handle_tz(

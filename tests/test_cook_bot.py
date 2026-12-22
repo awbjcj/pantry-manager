@@ -1,5 +1,6 @@
 import asyncio
 from datetime import UTC, datetime, timedelta
+from types import SimpleNamespace
 from unittest.mock import AsyncMock, Mock
 
 import pytest
@@ -19,9 +20,12 @@ from app.cook.models import (
     RecipeCandidates,
     RecipeIngredient,
     SelectedItems,
+    SourcedRecipe,
 )
-from app.messaging.identity_service import AuthorizationStamp
+from app.cook.session_service import create_cook_session
+from app.messaging.identity_service import AuthorizationStamp, revoke_membership
 from app.models import CookSession, PantryItem, QuotaUsage, User
+from app.views import LocalizedView
 from tests.fakes import FakeNutritionLLM, FakeRecipeLLM, FakeSelectionLLM
 
 
@@ -97,6 +101,319 @@ def _seed_cook(engine, **overrides):
         db.refresh(cook)
         assert cook.id is not None
         return cook.id
+
+
+def _seed_cook_pantry(engine):
+    today = _NOW("UTC").date()
+    with Session(engine) as db:
+        for i in range(4):
+            db.add(PantryItem(
+                id=11 + i, household_id=1, raw_name=f"item{i}", normalized_name=f"item{i}",
+                category="produce", qty=1.0, purchased_on=today, shelf_life_days=2,
+                shelf_life_source="llm", ingest_shelf_life_source="llm",
+                expires_on=today + timedelta(days=2), status="active",
+                created_via="receipt", created_at=_NOW("UTC").replace(tzinfo=None),
+            ))
+        db.commit()
+
+
+def _revoke(engine):
+    with Session(engine) as db:
+        member = db.get(User, 1)
+        assert member is not None
+        revoke_membership(db, member)
+        db.commit()
+
+
+@pytest.mark.parametrize("more", [False, True])
+async def test_failed_ack_does_not_strand_recipe_search(user_engine, monkeypatch, more):
+    monkeypatch.setattr(handler_support, "ALLOWED_TELEGRAM_USER_ID", 1)
+    cook_id = _seed_cook(user_engine, status="done" if more else "collecting", purpose=None)
+    cb = _Cb(f"cookmore2:{cook_id}" if more else f"cookpick:{cook_id}:purpose:0")
+    cb.answer.side_effect = RuntimeError("callback expired")
+    spawn, spawned = _recording_spawn()
+    await handle_cook_callback(
+        cb, session_factory=lambda: Session(user_engine), now_provider=_NOW,
+        spawn=spawn, bot=None, **_fakes(),
+    )
+    assert len(spawned) == (0 if more else 1)
+    with Session(user_engine) as db:
+        cook = db.get(CookSession, cook_id)
+        assert cook is not None
+        assert cook.status == ("done" if more else "ready")
+
+
+async def test_more_rechecks_generation_after_ack_and_releases_claim(user_engine, monkeypatch):
+    monkeypatch.setattr(handler_support, "ALLOWED_TELEGRAM_USER_ID", 1)
+    cook_id = _seed_cook(user_engine)
+    cb = _Cb(f"cookmore2:{cook_id}")
+
+    def rejoin(*args, **kwargs):
+        _revoke(user_engine)
+        with Session(user_engine) as db:
+            member = db.get(User, 1)
+            assert member is not None
+            member.membership_active = True
+            db.commit()
+
+    cb.answer.side_effect = rejoin
+    search = AsyncMock(return_value=[])
+    monkeypatch.setattr(cook_callbacks, "run_cook_more", search)
+    await handle_cook_callback(
+        cb, session_factory=lambda: Session(user_engine), now_provider=_NOW,
+        spawn=_recording_spawn()[0], bot=None, **_fakes(),
+    )
+    search.assert_not_awaited()
+    cb.message.edit_text.assert_not_awaited()
+    with Session(user_engine) as db:
+        cook = db.get(CookSession, cook_id)
+        assert cook is not None and cook.status == "done"
+
+
+async def test_alternatives_recheck_membership_after_translation(user_engine, monkeypatch):
+    monkeypatch.setattr(handler_support, "ALLOWED_TELEGRAM_USER_ID", 1)
+    cb = _Cb(f"cookalt:{_seed_cook(user_engine)}")
+
+    async def translate(*args, **kwargs):
+        _revoke(user_engine)
+        return LocalizedView(text="Private result", names={})
+
+    monkeypatch.setattr(cook_callbacks.views, "cook_result", translate)
+    await handle_cook_callback(
+        cb, session_factory=lambda: Session(user_engine), now_provider=_NOW,
+        spawn=_recording_spawn()[0], bot=None, **_fakes(),
+    )
+    cb.answer.assert_awaited_once()
+    cb.message.edit_text.assert_not_awaited()
+    cb.message.answer.assert_not_awaited()
+
+
+def _recipe_result() -> SourcedRecipe:
+    return SourcedRecipe(
+        external_id="new",
+        recipe=RecipeCandidate(
+            title="New recipe", cuisine="Italian", method_gist="Mix.",
+            ingredients=[RecipeIngredient(name="item0")],
+        ),
+        nutrition=NutritionScore(health_score=70, effort="easy", est_minutes=5, rationale="ok"),
+    )
+
+
+@pytest.mark.parametrize("more", [False, True])
+@pytest.mark.parametrize("change", ["revoked", "superseded"])
+@pytest.mark.parametrize("stage", ["search", "translation"])
+async def test_stale_recipe_search_only_records_provider_cost(
+    user_engine, session_factory, monkeypatch, more, change, stage,
+):
+    monkeypatch.setattr(handler_support, "ALLOWED_TELEGRAM_USER_ID", 1)
+    _seed_cook_pantry(user_engine)
+    cook_id = _seed_cook(
+        user_engine, status="done" if more else "ready", llm_cost_micros_usd=37,
+    )
+
+    def invalidate():
+        if change == "revoked":
+            _revoke(user_engine)
+        else:
+            with Session(user_engine) as db:
+                create_cook_session(db, household_id=1, chat_id=1, now=_NOW("UTC"))
+
+    async def render(*args, **kwargs):
+        invalidate()
+        return LocalizedView(text="Late result", names={})
+
+    async def search(*args, **kwargs):
+        if stage == "search":
+            invalidate()
+        return [_recipe_result()], 19
+
+    source = Mock()
+    source.search = AsyncMock(side_effect=search)
+    renderer = AsyncMock(side_effect=render)
+    monkeypatch.setattr(cook_callbacks.views, "cook_result", renderer)
+    if more:
+        cb = _Cb(f"cookmore2:{cook_id}")
+        await handle_cook_callback(
+            cb, session_factory=session_factory, now_provider=_NOW, recipe_sources=[source],
+            spawn=_recording_spawn()[0], bot=None, **_fakes(),
+        )
+        edit = cb.message.edit_text
+    else:
+        bot = SimpleNamespace(edit_message_text=AsyncMock())
+        await run_cook_and_render(
+            session_factory, authorization=AuthorizationStamp(1, 1, 0), user_tz="UTC",
+            cook_id=cook_id, now_provider=_NOW, bot=bot, recipe_sources=[source], **_fakes(),
+        )
+        edit = bot.edit_message_text
+    source.search.assert_awaited_once()
+    assert renderer.await_count == int(stage == "translation")
+    edit.assert_not_awaited()
+    with Session(user_engine) as db:
+        cook = db.get(CookSession, cook_id)
+        assert cook is not None
+        assert cook.status == ("done" if more and change == "revoked" else "cancelled")
+        assert cook.candidates_json == "[]" and cook.search_offset == 6
+        assert cook.llm_cost_micros_usd == 56
+        usage = db.exec(select(QuotaUsage)).one()
+        assert usage.cost_micros_used == 19
+        assert usage.actions_used == usage.cook_used == 0
+
+
+@pytest.mark.parametrize("delivered", [True, False])
+@pytest.mark.parametrize("more", [True, False])
+async def test_recipe_cards_and_actions_only_commit_on_delivery(
+    user_engine, session_factory, monkeypatch, delivered, more,
+):
+    monkeypatch.setattr(handler_support, "ALLOWED_TELEGRAM_USER_ID", 1)
+    _seed_cook_pantry(user_engine)
+    cook_id = _seed_cook(user_engine, status="done" if more else "ready")
+    source = SimpleNamespace(
+        available=lambda: True, search=AsyncMock(return_value=([_recipe_result()], 23)),
+    )
+    edit = AsyncMock(return_value=True)
+    if not delivered:
+        edit.side_effect = RuntimeError("edit unavailable")
+    if more:
+        cb = _Cb(f"cookmore2:{cook_id}")
+        cb.message.edit_text = edit
+        cb.message.answer.side_effect = RuntimeError("reply unavailable")
+        await handle_cook_callback(
+            cb, session_factory=session_factory, now_provider=_NOW, recipe_sources=[source],
+            spawn=_recording_spawn()[0], bot=None, **_fakes(),
+        )
+    else:
+        await run_cook_and_render(
+            session_factory, authorization=AuthorizationStamp(1, 1, 0), user_tz="UTC",
+            cook_id=cook_id, now_provider=_NOW, bot=SimpleNamespace(edit_message_text=edit),
+            recipe_sources=[source], **_fakes(),
+        )
+    edit.assert_awaited_once()
+    with session_factory() as db:
+        cook = db.get(CookSession, cook_id)
+        assert cook is not None and cook.status == ("done" if more or delivered else "cancelled")
+        assert ("New recipe" in (cook.candidates_json or "")) == delivered
+        assert cook.search_offset == (12 if more and delivered else 6)
+        usage = db.exec(select(QuotaUsage)).one()
+        assert usage.cost_micros_used == 23
+        assert usage.cook_used == int(delivered)
+
+
+async def test_selection_revocation_stops_before_search(user_engine, session_factory):
+    _seed_cook_pantry(user_engine)
+    cook_id = _seed_cook(user_engine, status="ready", selected_item_ids="[]")
+
+    class RevokingSelection:
+        async def select_items(self, *, prompt):
+            _revoke(user_engine)
+            return SelectedItems(item_ids=[11]), 7
+
+    source = Mock()
+    source.search = AsyncMock(return_value=([], 0))
+    await run_cook_and_render(
+        session_factory, authorization=AuthorizationStamp(1, 1, 0), user_tz="UTC",
+        cook_id=cook_id, now_provider=_NOW, bot=None, recipe_sources=[source],
+        clients=PerUserClients.for_tests(
+            selection=RevokingSelection(), recipe=FakeRecipeLLM(), nutrition=FakeNutritionLLM(),
+        ),
+    )
+    source.search.assert_not_awaited()
+    with session_factory() as db:
+        cook = db.get(CookSession, cook_id)
+        assert cook is not None and cook.status == "cancelled"
+        assert cook.selected_item_ids == "[]"
+        usage = db.exec(select(QuotaUsage)).one()
+        assert usage.actions_used == 0 and usage.cost_micros_used == 7
+
+
+@pytest.mark.parametrize("stage", ["lookup", "recipes"])
+async def test_revocation_stops_fallback_and_nutrition_requests(user_engine, session_factory, stage):
+    _seed_cook_pantry(user_engine)
+    cook_id = _seed_cook(user_engine, status="ready")
+    recipe = RecipeCandidate(
+        title="Dinner", cuisine="Italian", method_gist="Mix.",
+        ingredients=[RecipeIngredient(name="item0")],
+    )
+
+    async def lookup(*args, **kwargs):
+        if stage == "lookup":
+            _revoke(user_engine)
+        return [], 11
+
+    async def fetch_recipes(*, prompt):
+        _revoke(user_engine)
+        return RecipeCandidates(candidates=[recipe]), 17
+
+    source = SimpleNamespace(available=lambda: True, search=lookup)
+    recipes = SimpleNamespace(fetch_recipes=AsyncMock(side_effect=fetch_recipes))
+    nutrition = FakeNutritionLLM()
+    await run_cook_and_render(
+        session_factory, authorization=AuthorizationStamp(1, 1, 0), user_tz="UTC",
+        cook_id=cook_id, now_provider=_NOW, bot=None, recipe_sources=[source],
+        clients=PerUserClients.for_tests(
+            selection=FakeSelectionLLM(), recipe=recipes, nutrition=nutrition,
+        ),
+    )
+    assert recipes.fetch_recipes.await_count == int(stage == "recipes")
+    assert not nutrition.calls
+    with session_factory() as db:
+        usage = db.exec(select(QuotaUsage)).one()
+        assert usage.cost_micros_used == (11 if stage == "lookup" else 28)
+        assert usage.actions_used == 0
+
+
+@pytest.mark.parametrize("wrong_round", ["purpose", "cuisine_full"])
+async def test_out_of_order_button_cannot_set_the_meal(user_engine, monkeypatch, wrong_round):
+    monkeypatch.setattr(handler_support, "ALLOWED_TELEGRAM_USER_ID", 1)
+    cook_id = _seed_cook(user_engine, status="collecting", meal_type=None, cuisine=None, purpose=None)
+    cb = _Cb(f"cookpick:{cook_id}:{wrong_round}:0")
+    await handle_cook_callback(
+        cb, session_factory=lambda: Session(user_engine), now_provider=_NOW,
+        spawn=_recording_spawn()[0], bot=None, **_fakes(),
+    )
+    cb.message.edit_text.assert_not_awaited()
+    with Session(user_engine) as db:
+        cook = db.get(CookSession, cook_id)
+        assert cook is not None and cook.meal_type is None
+
+
+async def test_revocation_during_meal_prompt_blocks_late_change(user_engine, monkeypatch):
+    monkeypatch.setattr(handler_support, "ALLOWED_TELEGRAM_USER_ID", 1)
+    cook_id = _seed_cook(user_engine, status="collecting", meal_type=None, cuisine=None, purpose=None)
+    cb = _Cb(f"cookpick:{cook_id}:meal:0")
+    cb.message.edit_text.side_effect = lambda *args, **kwargs: _revoke(user_engine)
+    await handle_cook_callback(
+        cb, session_factory=lambda: Session(user_engine), now_provider=_NOW,
+        spawn=_recording_spawn()[0], bot=None, **_fakes(),
+    )
+    cb.message.edit_text.assert_awaited_once()
+    with Session(user_engine) as db:
+        cook = db.get(CookSession, cook_id)
+        assert cook is not None and cook.meal_type is None
+
+
+async def test_more_search_does_not_block_other_sqlite_writers(
+    disk_user_engine, check_sqlite_writer, monkeypatch,
+):
+    from app.db import make_session_factory
+
+    monkeypatch.setattr(handler_support, "ALLOWED_TELEGRAM_USER_ID", 1)
+    acquired = False
+
+    async def search(*args, **kwargs):
+        nonlocal acquired
+        check_sqlite_writer()
+        acquired = True
+        return [], 0
+
+    _seed_cook_pantry(disk_user_engine)
+    cook_id = _seed_cook(disk_user_engine)
+    source = SimpleNamespace(available=lambda: True, search=search)
+    await handle_cook_callback(
+        _Cb(f"cookmore2:{cook_id}"), session_factory=make_session_factory(disk_user_engine),
+        now_provider=_NOW, recipe_sources=[source], spawn=_recording_spawn()[0],
+        bot=None, **_fakes(),
+    )
+    assert acquired
 
 
 def test_cook_first_round_creates_session_and_asks_meal_type(user_engine, monkeypatch):
@@ -710,7 +1027,7 @@ def test_cook_alt_still_works_on_a_done_session_older_than_the_collect_ttl(user_
         )
     )
 
-    cb.answer.assert_awaited_with("showing alternatives")
+    cb.answer.assert_awaited_once_with("showing alternatives", show_alert=False)
     with Session(user_engine) as db:
         cook = db.get(CookSession, cook_id)
         assert cook is not None
@@ -721,26 +1038,8 @@ def test_cook_alt_still_works_on_a_done_session_older_than_the_collect_ttl(user_
 def test_run_cook_and_render_completes_and_edits(user_engine, monkeypatch, empty):
     monkeypatch.setattr(handler_support, "ALLOWED_TELEGRAM_USER_ID", 1)
     today_dt = datetime(2026, 5, 30, 12, 0, tzinfo=UTC)
-    today = today_dt.date()
+    _seed_cook_pantry(user_engine)
     with Session(user_engine) as db:
-        for i in range(4):
-            db.add(
-                PantryItem(
-                    household_id=1,
-                    raw_name=f"item{i}",
-                    normalized_name=f"item{i}",
-                    category="produce",
-                    qty=1.0,
-                    purchased_on=today,
-                    shelf_life_days=2,
-                    shelf_life_source="llm",
-                    ingest_shelf_life_source="llm",
-                    expires_on=today + timedelta(days=2),
-                    status="active",
-                    created_via="receipt",
-                    created_at=datetime.now(UTC),
-                )
-            )
         now = today_dt.replace(tzinfo=None)
         db.add(
             CookSession(
@@ -826,8 +1125,6 @@ def test_run_cook_and_render_completes_and_edits(user_engine, monkeypatch, empty
 )
 def test_deferred_cook_rechecks_membership(user_engine, revocation_stage, monkeypatch):
     from app.handlers import cook as cook_worker
-    from app.messaging.identity_service import revoke_membership
-    from app.views import LocalizedView
 
     now = _NOW("America/Detroit")
     with Session(user_engine) as db:
@@ -844,20 +1141,13 @@ def test_deferred_cook_rechecks_membership(user_engine, revocation_stage, monkey
         cook_id = cook.id
     assert cook_id is not None
 
-    def revoke():
-        with Session(user_engine) as db:
-            member = db.get(User, 1)
-            assert member is not None
-            revoke_membership(db, member)
-            db.commit()
-
     async def finish_cook(*args, **kwargs):
         if revocation_stage == "during_cook":
-            revoke()
+            _revoke(user_engine)
         return []
 
     async def render(*args, **kwargs):
-        revoke()
+        _revoke(user_engine)
         return LocalizedView(text="Test result", names={})
 
     run = AsyncMock(side_effect=finish_cook)
@@ -869,7 +1159,7 @@ def test_deferred_cook_rechecks_membership(user_engine, revocation_stage, monkey
     authorization = AuthorizationStamp(1, 1, 0)
     denied_at_start = revocation_stage in {"before_start", "rejoined"}
     if denied_at_start:
-        revoke()
+        _revoke(user_engine)
     if revocation_stage == "rejoined":
         with Session(user_engine) as db:
             member = db.get(User, 1)

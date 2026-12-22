@@ -15,7 +15,7 @@
     "react": "^19.2.0",
     "react-dom": "^19.2.0",
     "typescript": "latest",
-    "vite": "8.2.4"
+    "vite": "8.2.6"
   },
   "devDependencies": {
     "@playwright/test": "^1.63.0",

@@ -12,7 +12,7 @@ from alembic.config import Config
 from sqlalchemy import Engine
 from sqlmodel import Session, SQLModel, create_engine
 
-from app.db import make_session_factory
+from app.db import make_engine, make_session_factory
 from app.models import Household, User
 
 
@@ -78,10 +78,9 @@ def user_chat_id() -> int:
     return 1
 
 
-@pytest.fixture
-def user_engine(memory_engine: Engine, user_chat_id: int) -> Engine:
+def _seed_user(engine: Engine, user_chat_id: int) -> None:
     """Seed Telegram user 1 and their household in the test's own database."""
-    with Session(memory_engine) as db:
+    with Session(engine) as db:
         now = datetime.now(UTC)
         household = Household(created_at=now)
         db.add(household)
@@ -89,7 +88,33 @@ def user_engine(memory_engine: Engine, user_chat_id: int) -> Engine:
         assert household.id is not None
         db.add(User(telegram_id=1, chat_id=user_chat_id, household_id=household.id, created_at=now))
         db.commit()
+
+
+@pytest.fixture
+def user_engine(memory_engine: Engine, user_chat_id: int) -> Engine:
+    _seed_user(memory_engine, user_chat_id)
     return memory_engine
+
+
+@pytest.fixture
+def disk_user_engine(sqlite_db_path: Path, user_chat_id: int) -> Iterator[Engine]:
+    """Use production SQLite settings for handlers that yield to another writer."""
+    engine = make_engine(str(sqlite_db_path))
+    try:
+        _seed_user(engine, user_chat_id)
+        yield engine
+    finally:
+        engine.dispose()
+
+
+@pytest.fixture
+def check_sqlite_writer(sqlite_db_path: Path):
+    def check():
+        with closing(sqlite3.connect(sqlite_db_path, timeout=0.05)) as other:
+            other.execute("BEGIN IMMEDIATE")
+            other.rollback()
+
+    return check
 
 
 @pytest.fixture

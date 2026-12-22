@@ -2,10 +2,12 @@
 
 from __future__ import annotations
 
+from collections.abc import Callable, Iterable
 from dataclasses import dataclass
-from typing import Protocol, TypeVar, cast
+from typing import Literal, Protocol, TypeVar, cast
 
 from app.cook.llm import NutritionLLMClient, RecipeLLMClient, SelectionLLMClient
+from app.cook.recipe_source import ChainedRecipeSource, LlmRecipeSource, RecipeSource
 from app.llm import LLMClient, ProfileUpdateLLMClient, TextLLMClient
 from app.shelf_life_search import ShelfLifeSearchClient
 from app.translation_llm import TranslationLLMClient
@@ -116,17 +118,27 @@ class PerUserClients:
     def selection(self, user: UserProvider) -> SelectionLLMClient:
         return _required(resolve(self._selection, user.llm_provider), "selection")
 
-    def recipe(self, user: UserProvider) -> RecipeLLMClient:
-        return _required(resolve(self._recipe, user.llm_provider), "recipe")
-
-    def recipe_if_configured(self, user: UserProvider) -> RecipeLLMClient | None:
-        return resolve(self._recipe, user.llm_provider)
-
-    def nutrition(self, user: UserProvider) -> NutritionLLMClient:
-        return _required(resolve(self._nutrition, user.llm_provider), "nutrition")
-
-    def nutrition_if_configured(self, user: UserProvider) -> NutritionLLMClient | None:
-        return resolve(self._nutrition, user.llm_provider)
+    def recipe_search(
+        self,
+        user: UserProvider,
+        sources: Iterable[RecipeSource],
+        *,
+        llm: Literal["required", "optional", "disabled"],
+        may_continue: Callable[[], bool],
+    ) -> ChainedRecipeSource:
+        """Resolve one request's providers and guard each fallback with the same membership."""
+        chain = list(sources)
+        if llm != "disabled":
+            recipe = resolve(self._recipe, user.llm_provider)
+            nutrition = resolve(self._nutrition, user.llm_provider)
+            if llm == "required":
+                _required(recipe, "recipe")
+                _required(nutrition, "nutrition")
+            if recipe is not None and nutrition is not None:
+                chain.append(LlmRecipeSource(
+                    recipe_llm=recipe, nutrition_llm=nutrition, may_continue=may_continue,
+                ))
+        return ChainedRecipeSource(chain, may_continue=may_continue)
 
     def search(self, user: UserProvider) -> ShelfLifeSearchClient | None:
         return resolve(self._search, user.llm_provider)

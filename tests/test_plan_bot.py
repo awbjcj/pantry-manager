@@ -157,42 +157,28 @@ async def test_plan_happy_path_renders_and_persists(session_factory, monkeypatch
     assert "Yogurt Bowl" in current_text and "Chicken Stir Fry" in current_text
 
 
-async def test_plan_releases_quota_write_lock_before_search(sqlite_db_path, monkeypatch):
-    import sqlite3
-    from contextlib import closing
-
-    from app.db import make_engine, make_session_factory
-    from app.models import Household, User
+async def test_plan_releases_quota_write_lock_before_search(
+    disk_user_engine, check_sqlite_writer, monkeypatch,
+):
+    from app.db import make_session_factory
 
     monkeypatch.setattr(handler_support, "ALLOWED_TELEGRAM_USER_ID", 1)
-    now = _NOW("UTC")
-    engine = make_engine(str(sqlite_db_path))
-    factory = make_session_factory(engine)
+    factory = make_session_factory(disk_user_engine)
     acquisitions = []
 
     class CheckingSource(FakeRecipeSource):
         async def search(self, criteria, *, remaining_cost_micros=None):
-            with closing(sqlite3.connect(sqlite_db_path, timeout=0.05)) as other:
-                other.execute("BEGIN IMMEDIATE")
-                other.rollback()
-                acquisitions.append(True)
+            check_sqlite_writer()
+            acquisitions.append(True)
             return [], 100
 
-    try:
-        with factory() as db:
-            db.add(Household(id=1, created_at=now))
-            db.flush()
-            db.add(User(telegram_id=1, chat_id=1, household_id=1, created_at=now))
-            db.commit()
-        _seed_pantry(factory, now.date())
-        await bot_mod.handle_plan(
-            _msg("/plan 3"), session_factory=factory, now_provider=_NOW,
-            composer=FakeComposerSelector(specs=[DaySpec(day_index=0)]),
-            recipe_sources=[CheckingSource([])],
-        )
-        assert acquisitions
-    finally:
-        engine.dispose()
+    _seed_pantry(factory, _NOW("UTC").date())
+    await bot_mod.handle_plan(
+        _msg("/plan 3"), session_factory=factory, now_provider=_NOW,
+        composer=FakeComposerSelector(specs=[DaySpec(day_index=0)]),
+        recipe_sources=[CheckingSource([])],
+    )
+    assert acquisitions
 
 
 @pytest.mark.asyncio
@@ -382,8 +368,9 @@ def _change_membership(session_factory):
 
 
 @pytest.mark.parametrize("operation", ["replace", "swap"])
+@pytest.mark.parametrize("found", [True, False])
 async def test_membership_change_during_search_preserves_plan_and_charges_only_spend(
-    session_factory, monkeypatch, operation,
+    session_factory, monkeypatch, operation, found,
 ):
     monkeypatch.setattr(handler_support, "ALLOWED_TELEGRAM_USER_ID", 1)
     plan_id = await _build_plan_for_callbacks(session_factory, days_specs=_specs3(), pages=_pages3())
@@ -393,21 +380,23 @@ async def test_membership_change_during_search_preserves_plan_and_charges_only_s
             _change_membership(session_factory)
             return await super().search(criteria, remaining_cost_micros=remaining_cost_micros)
 
-    source = ChangingSource(_pages3("new"))
+    source = ChangingSource(_pages3("new") if found else [[]])
+    fallback = FakeRecipeSource(_pages3("new"))
     if operation == "replace":
         msg = _msg("/plan 3")
         await bot_mod.handle_plan(
             msg, session_factory=session_factory, now_provider=_NOW,
-            composer=FakeComposerSelector(specs=_specs3()), recipe_sources=[source],
+            composer=FakeComposerSelector(specs=_specs3()), recipe_sources=[source, fallback],
         )
         msg.answer.return_value.edit_text.assert_not_awaited()
     else:
         cb = _Cb(f"plan:swap:{plan_id}:0")
         await bot_mod.handle_plan_callback(
-            cb, session_factory=session_factory, now_provider=_NOW, recipe_sources=[source],
+            cb, session_factory=session_factory, now_provider=_NOW, recipe_sources=[source, fallback],
         )
         cb.message.edit_text.assert_not_awaited()
     assert len(source.calls) == 1
+    assert not fallback.calls
     with session_factory() as db:
         plan = db.exec(select(MealPlan)).one()
         assert plan.id == plan_id and plan.status == "active"
@@ -488,7 +477,7 @@ async def test_no_plan_records_known_cost_without_spending_actions(
         def fail(*args, **kwargs):
             raise RuntimeError("ranking failed")
 
-        monkeypatch.setattr(plans, "_pick", fail)
+        monkeypatch.setattr(plans.RecipeRanking, "rank", fail)
 
     await bot_mod.handle_plan(
         _msg("/plan 3"), session_factory=session_factory, now_provider=_NOW,

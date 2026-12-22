@@ -1,7 +1,22 @@
+import sqlite3
 from pathlib import Path
 
 from sqlalchemy import Engine, event
 from sqlmodel import Session, create_engine
+
+
+def begin_immediate(session: Session) -> None:
+    """Reserve SQLite's writer before a read/check/write operation.
+
+    The caller owns commit or rollback. A session may have read an identity
+    before SQLite started a transaction, so refresh cached rows under the lock.
+    """
+    connection = session.connection()
+    dbapi = connection.connection.driver_connection
+    if isinstance(dbapi, sqlite3.Connection) and not dbapi.in_transaction:
+        connection.exec_driver_sql("BEGIN IMMEDIATE")
+        session.flush()
+        session.expire_all()
 
 
 def make_engine(database_path: str) -> Engine:

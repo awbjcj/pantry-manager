@@ -97,6 +97,23 @@ def parse_item_id_arg(arg: str) -> int:
         raise CommandError(f"expected item id like 42 or #42, got {arg!r}") from exc
 
 
+def parse_correct_args(args: Sequence[str]) -> tuple[int, str]:
+    """Take the item number and the rest of the message as one correction."""
+    if len(args) != 2 or not args[1].strip():
+        raise CommandError("usage: /correct <item_id> <free text>")
+    return parse_item_id_arg(args[0]), args[1].strip()
+
+
+def parse_group_id(arg: str) -> int:
+    """The Mini App accepts a signed chat ID. Telegram chat itself supplies it on /bind."""
+    raw = arg.strip()
+    if re.fullmatch(r"-?[0-9]{1,19}", raw):
+        value = int(raw)
+        if -(2**63) <= value < 2**63:
+            return value
+    raise CommandError("expected a numeric group id")
+
+
 def parse_snooze_args(args: Sequence[str]) -> tuple[int, int]:
     if not args or len(args) > 2:
         raise CommandError("usage: /snooze <item_id> [days]")

@@ -10,10 +10,13 @@ from app.billing.payment import StarsPaymentProvider, invoice_payload
 from app.billing.plans import SKUS
 from app.handlers.billing import (
     handle_billing,
+    handle_buy,
     handle_pre_checkout,
+    handle_quota,
     handle_successful_payment,
 )
 from app.models import Household, PaymentEvent, Subscription, User
+from tests.fakes import FakePaymentProvider
 
 NOW = datetime(2026, 7, 28, 12, tzinfo=UTC)
 
@@ -128,6 +131,63 @@ async def test_checkout_rejects_purchases_for_an_unlimited_household(factory):
     )
 
     assert query.answer.await_args.kwargs["ok"] is False
+
+
+async def test_quota_and_buy_release_sqlite_before_network_calls(
+    disk_user_engine, check_sqlite_writer, monkeypatch,
+):
+    from app import handler_support
+    from app.db import make_session_factory
+
+    monkeypatch.setattr(handler_support, "ALLOWED_TELEGRAM_USER_ID", 1)
+    sessions = make_session_factory(disk_user_engine)
+    msg = _message(1)
+    msg.from_user.id, msg.chat.id, msg.chat.type = 1, 1, "private"
+    msg.answer.side_effect = lambda *args, **kwargs: check_sqlite_writer()
+
+    class CheckingProvider(FakePaymentProvider):
+        async def create_checkout(self, *, sku, household_id):
+            check_sqlite_writer()
+            return await super().create_checkout(sku=sku, household_id=household_id)
+
+    payments = CheckingProvider()
+    await handle_buy(msg, session_factory=sessions, now_provider=lambda _tz: NOW, payments=payments)
+    assert len(payments.checkouts) == len(SKUS)
+    await handle_quota(msg, session_factory=sessions, now_provider=lambda _tz: NOW)
+    assert msg.answer.await_count == 2
+
+
+@pytest.mark.parametrize("expired", [False, True])
+async def test_buy_only_offers_eligible_invoices(factory, expired):
+    await handle_successful_payment(
+        _message(1), session_factory=factory, now_provider=lambda _tz: NOW
+    )
+    payments = FakePaymentProvider()
+    msg = _message(1)
+    msg.chat.id, msg.chat.type = 42, "private"
+    instant = NOW + timedelta(days=30) if expired else NOW
+    await handle_buy(msg, session_factory=factory, now_provider=lambda _tz: instant, payments=payments)
+    eligible = [sku for sku in SKUS.values() if expired or sku.kind == "topup"]
+    assert payments.checkouts == [(sku.code, 1) for sku in eligible]
+    keyboard = msg.answer.await_args.kwargs["reply_markup"].inline_keyboard
+    assert len(keyboard) == len(eligible)
+
+
+async def test_buy_stops_after_membership_changes_during_invoice_creation(factory):
+    msg = _message(1)
+    msg.chat.id, msg.chat.type = 42, "private"
+
+    class SwitchingProvider(FakePaymentProvider):
+        async def create_checkout(self, *, sku, household_id):
+            with factory() as db:
+                db.get(User, 42).membership_generation += 1
+                db.commit()
+            return await super().create_checkout(sku=sku, household_id=household_id)
+
+    payments = SwitchingProvider()
+    await handle_buy(msg, session_factory=factory, now_provider=lambda _tz: NOW, payments=payments)
+    assert len(payments.checkouts) == 1
+    msg.answer.assert_not_awaited()
 
 
 @pytest.mark.asyncio

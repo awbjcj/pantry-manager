@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import asyncio
 import base64
-import re
+import json
 import uuid
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -681,6 +681,23 @@ async def test_telegram_admin_without_household_ownership_cannot_bind(kitchen):
     async with TestClient(TestServer(kitchen.app)) as client:
         result = await action(client, kind="command", command="bind", text="-100123")
         assert t("group.bind.owner_required", "en") in result["cards"][-1]["text"]
+        kitchen.bot.get_chat.assert_not_awaited()
+        kitchen.bot.get_chat_member.assert_not_awaited()
+        with kitchen.sessions() as session:
+            assert session.get(GroupBinding, -100123) is None
+
+
+async def test_group_binding_rechecks_ownership_after_telegram_lookup(kitchen):
+    async def demote(*_args):
+        with kitchen.sessions() as session:
+            session.get(User, 42).role = "member"
+            session.commit()
+        return SimpleNamespace(status="administrator")
+
+    kitchen.bot.get_chat_member.side_effect = demote
+    async with TestClient(TestServer(kitchen.app)) as client:
+        result = await action(client, kind="command", command="bind", text="-100123")
+        assert t("group.bind.owner_required", "en") in result["cards"][-1]["text"]
         with kitchen.sessions() as session:
             assert session.get(GroupBinding, -100123) is None
 
@@ -707,10 +724,90 @@ async def test_receipt_rejects_unsupported_and_oversize_files(kitchen):
         assert kitchen.image.calls == []
 
 
-def test_ui_catalog_covers_every_bot_command():
-    source = Path("web/src/Workspace.tsx").read_text(encoding="utf-8")
-    commands = set(re.findall(r"command: '([^']+)'", source))
-    assert set(COMMANDS) <= commands
+@pytest.mark.parametrize(
+    "example",
+    json.loads(Path("web/tests/kitchen-examples.json").read_text(encoding="utf-8")),
+    ids=lambda example: " ".join([example["command"], *example["fields"]]),
+)
+def test_kitchen_input_examples_reach_the_chat_parsers(example):
+    from app import commands
+    from app.kitchen_commands import ACTIONS
+
+    text = " ".join(example["fields"])
+    command = example["command"]
+    if command == "plan_current":
+        assert example["text"] == text == ""
+        assert not ACTIONS[command].get("confirm")
+        return
+    parse = {
+        "ate": lambda: commands.parse_item_id_arg(text),
+        "correct": lambda: commands.parse_correct_args(text.split(maxsplit=1)),
+        "snooze": lambda: commands.parse_snooze_args(text.split()),
+        "plan": lambda: commands.parse_plan_arg(text.split()),
+        "digest_at": lambda: commands.parse_digest_at(text),
+        "remove": lambda: commands.parse_member_id(text.split()),
+        "bind": lambda: commands.parse_group_id(text),
+    }[command]
+    if example["text"] is None:
+        with pytest.raises(commands.CommandError):
+            parse()
+    else:
+        assert text == example["text"]
+        assert bool(ACTIONS[command].get("confirm")) == example.get("confirm", False)
+        parsed = parse()
+        if command in {"remove", "bind"}:
+            assert str(parsed) == text
+        elif command == "correct":
+            assert parsed == (int(example["fields"][0]), example["fields"][1])
+
+
+def test_kitchen_catalog_matches_dispatch_and_domain_constraints():
+    from app.bot import _MESSAGE_COMMANDS
+    from app.kitchen_commands import ACTIONS, CATEGORIES, LIMITS
+    from app.pantry_service import ALLOWED_CATEGORIES, SNOOZE_DAYS_MAX, SNOOZE_DAYS_MIN
+
+    chat_commands = {name for name, _, _ in _MESSAGE_COMMANDS}
+    assert set(COMMANDS) == chat_commands | {"plan_current"}
+    assert set(ACTIONS) == set(COMMANDS) | {"photo", "text"}
+    assert set(CATEGORIES) == ALLOWED_CATEGORIES
+    assert LIMITS["snooze"] == {"min": SNOOZE_DAYS_MIN, "max": SNOOZE_DAYS_MAX}
+    assert LIMITS["imageBytes"] == MAX_IMAGE_BYTES
+
+
+@pytest.mark.asyncio
+async def test_workspace_projects_current_role_and_onboarding_commands(kitchen):
+    async with TestClient(TestServer(kitchen.app)) as client:
+        newcomer = await state(client, 77)
+        assert set(newcomer["availableActions"]) == {"start", "join"}
+        owner = await state(client)
+        actions = set(owner["availableActions"])
+        assert {"start", "bind", "remove", "invite", "plan", "plan_current", "buy", "photo"} <= actions
+        assert not {"leave", "join", "text"} & actions  # No assistant configured.
+        assert set(owner["commands"]) == actions - {"photo"}
+
+        # A role change need not rotate the membership generation.
+        with kitchen.sessions() as session:
+            session.get(User, 42).role = "member"
+            session.commit()
+        member = await state(client)
+        assert member["id"] == owner["id"]
+        assert set(member["availableActions"]) == (actions - {"bind", "remove"}) | {"leave"}
+
+
+@pytest.mark.asyncio
+async def test_invalid_group_id_is_rejected_before_telegram_lookup(kitchen):
+    async with TestClient(TestServer(kitchen.app)) as client:
+        current = await state(client)
+        response = await client.post(
+            "/api/workspace/actions",
+            headers={"Authorization": _auth(42)},
+            json={
+                "workspaceId": current["id"], "requestId": "bad-group",
+                "kind": "command", "command": "bind", "text": "-9223372036854775809",
+            },
+        )
+        assert response.status == 400
+        kitchen.bot.get_chat.assert_not_awaited()
 
 
 @pytest.mark.asyncio
@@ -888,6 +985,9 @@ async def test_local_workspace_gates_households_and_strangers(kitchen, tmp_path)
                 "/api/workspace", headers={"Authorization": _auth(99)}
             )
             assert response.status == 401
+        local = await state(client)
+        assert not {"household", "invite", "join", "leave", "bind", "remove", "quota", "billing", "buy"} & set(local["availableActions"])
+        assert {"pantry", "plan_current", "start"} <= set(local["availableActions"])
         result = await action(client, kind="command", command="invite")
         assert "hosted" in result["cards"][-1]["text"].lower()
 

@@ -147,6 +147,17 @@ def _tonight_title(session: Session, *, household_id: int, today: date) -> str |
     return ScoredCandidate.model_validate_json(entry.recipe_json).recipe.title
 
 
+async def prepare_digest_names(
+    session: Session, items: list, *, user, today: date, translation_llm,
+) -> tuple[str | None, dict[str, str]]:
+    title = _tonight_title(session, household_id=user.household_id, today=today)
+    names = await _names_for(
+        session, lang=user.lang, texts=[*(item.raw_name for item in items), title],
+        translation_llm=translation_llm,
+    )
+    return title, names
+
+
 async def digest(
     session: Session,
     items: list,
@@ -158,12 +169,8 @@ async def digest(
     sort_by: PantrySort = "expires",
     page: int = 0,
 ) -> LocalizedDigestView:
-    title = _tonight_title(session, household_id=user.household_id, today=today)
-    names = await _names_for(
-        session,
-        lang=user.lang,
-        texts=[*(item.raw_name for item in items), title],
-        translation_llm=translation_llm,
+    title, names = await prepare_digest_names(
+        session, items, user=user, today=today, translation_llm=translation_llm,
     )
     return _digest_view(
         _render_digest(
